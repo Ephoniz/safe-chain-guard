@@ -8,7 +8,8 @@ export type BypassKind =
   | "absolute_binary_path"
   | "shell_alias_escape"
   | "safe_chain_tampering"
-  | "safe_chain_missing";
+  | "safe_chain_missing"
+  | "evasive_construct";
 
 export interface ParsedSegment {
   /** Raw text of this command segment. */
@@ -45,10 +46,14 @@ export interface CommandAnalysis {
   segments: ParsedSegment[];
   /** Detected package-manager invocations requiring safe-chain coverage. */
   invocations: PackageInvocation[];
-  /** Explicit tampering attempts targeting safe-chain itself. */
+  /** Explicit tampering attempts targeting Safe Chain or safe-chain-guard. */
   tamperingReasons: string[];
-  /** True if the command already prefixes safe-chain shims + bin or invokes safe-chain directly. */
-  alreadyProtected: boolean;
+  /** Unmodeled / evasive shell constructs detected alongside package-manager keywords (inverted default). */
+  evasionReasons: string[];
+  /** True only when EVERY segment is a safe package-manager command or directory change (`cd`). */
+  isPurePackageCommand: boolean;
+  /** True if command nesting exceeded MAX_DEPTH (fail-closed signal). */
+  depthExceeded: boolean;
 }
 
 export interface SafeChainInstallInfo {
@@ -73,6 +78,10 @@ export interface PolicyOptions {
   safeChainInfo?: SafeChainInstallInfo;
   /** Whether shims + bin are already verified ahead of real binaries in the current PATH. */
   pathAlreadyProtected?: boolean;
+  /** Guard install root directory for self-protection checks. */
+  guardRootDir?: string;
+  /** User home directory for self-protection checks. */
+  homeDir?: string;
 }
 
 export type PolicyAction = "allow" | "rewrite" | "deny";
@@ -81,13 +90,16 @@ export interface PolicyDecision {
   action: PolicyAction;
   reason?: string;
   rewrittenCommand?: string;
-  analysis: CommandAnalysis;
+  analysis?: CommandAnalysis;
 }
 
 export interface ParsedHookInput {
   harness: HarnessKind;
   toolName: string;
+  /** Shell command if this is a command-execution tool call. */
   command: string | null;
+  /** Target file path(s) if this is a file-write/edit tool call. */
+  filePaths: string[];
   /** Original tool_input object for Claude Code / Codex updatedInput preservation. */
   rawToolInput?: Record<string, unknown>;
   /** Original toolCall.args object for Antigravity. */

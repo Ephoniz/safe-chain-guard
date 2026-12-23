@@ -77,20 +77,69 @@ function escapeBashSingleQuoted(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+function normalizeForComparison(p: string, platform: NodeJS.Platform): string {
+  const resolved = path.resolve(p).replace(/[\\/]+$/, "");
+  return platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
 /**
- * Wrap a command so BOTH `~/.safe-chain/shims` AND `~/.safe-chain/bin` are
- * prepended to `PATH`, while clearing any conflicting interactive shell
- * wrapper functions (`Function:\npm` on PowerShell, `unset -f npm` on Bash).
- *
- * Clearing conflicting shell functions for the detected tools is critical on
- * Windows: if `$PROFILE`'s `function npm` runs `safe-chain.exe` while `shims/`
- * is ALSO on `PATH`, `safe-chain.exe` spawns `shims\npm.cmd` -> a second
- * `safe-chain.exe`, crashing `@yao-pkg/pkg`'s bootstrap with `MODULE_NOT_FOUND`.
- * Routing cleanly through `shims/` avoids double-wrapping AND preserves
- * non-zero exit codes when Safe Chain blocks a malicious package.
+ * Pure-JS PATH check for strict mode (M1):
+ * Verifies that (1) `info.binDir` is present on PATH so shims don't fail open, and
+ * (2) for every requested tool (defaulting to `npm`), `info.shimsDir` appears in PATH
+ * before any other directory containing that executable.
  */
-export function prependSafeChainPath(
-  command: string,
+export function isCurrentPathProtected(
+  info: SafeChainInstallInfo,
+  tools: string[] = ["npm"],
+  envPath: string = process.env.PATH ?? "",
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!info.hasBinary || !info.hasShims || !envPath) {
+    return false;
+  }
+
+  const sep = platform === "win32" ? ";" : ":";
+  const entries = envPath
+    .split(sep)
+    .map((e) => e.trim())
+    .filter(Boolean);
+
+  const normShims = normalizeForComparison(info.shimsDir, platform);
+  const normBin = normalizeForComparison(info.binDir, platform);
+
+  let shimsIdx = -1;
+  let binIdx = -1;
+  for (let i = 0; i < entries.length; i++) {
+    const norm = normalizeForComparison(entries[i]!, platform);
+    if (shimsIdx === -1 && norm === normShims) shimsIdx = i;
+    if (binIdx === -1 && norm === normBin) binIdx = i;
+  }
+
+  if (shimsIdx === -1 || binIdx === -1) {
+    return false;
+  }
+
+  const exts = platform === "win32" ? [".cmd", ".ps1", ".exe", ".bat", ""] : [""];
+  for (const tool of tools) {
+    for (let i = 0; i < shimsIdx; i++) {
+      const dir = entries[i]!;
+      for (const ext of exts) {
+        if (fs.existsSync(path.join(dir, `${tool}${ext}`))) {
+          // A real (non-shim) binary wins earlier in PATH!
+          return false;
+        }
+      }
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Build the exact prefix prepended by hybrid mode so both `shimsDir` and `binDir`
+ * win in PATH while clearing any conflicting interactive shell wrapper functions.
+ */
+export function buildSafeChainPrefix(
   info: SafeChainInstallInfo,
   shell: ShellFlavor,
   tools: string[] = [],
@@ -103,7 +152,7 @@ export function prependSafeChainPath(
       uniqueTools.length > 0
         ? `Remove-Item ${uniqueTools.map((t) => `Function:\\${t}`).join(",")} -ErrorAction SilentlyContinue; `
         : "";
-    return `${clearFns}$env:PATH = "${prefix}" + $env:PATH; ${command}`;
+    return `${clearFns}$env:PATH = "${prefix}" + $env:PATH; `;
   }
 
   const shimsPosix = toPosixPath(info.shimsDir);
@@ -113,24 +162,125 @@ export function prependSafeChainPath(
     uniqueTools.length > 0
       ? `unset -f ${uniqueTools.join(" ")} 2>/dev/null || true; `
       : "";
-  return `${clearFns}export PATH=${pathPrefix}:"$PATH" && ${command}`;
+  return `${clearFns}export PATH=${pathPrefix}:"$PATH" && `;
+}
+
+export function prependSafeChainPath(
+  command: string,
+  info: SafeChainInstallInfo,
+  shell: ShellFlavor,
+  tools: string[] = [],
+): string {
+  return `${buildSafeChainPrefix(info, shell, tools)}${command}`;
+}
+
+/**
+ * C2 Fix: Only recognize a command as already wrapped if it starts BYTE-FOR-BYTE
+ * with the exact prefix generated for THIS machine's shimsDir + binDir.
+ * Returns the remainder after the prefix (or null if not prefixed), so the
+ * remainder is STILL fully checked for bypasses, evasions, and tampering!
+ */
+export function stripExactSafeChainPrefix(
+  command: string,
+  info: SafeChainInstallInfo,
+  shell: ShellFlavor,
+): string | null {
+  if (shell === "powershell") {
+    const escapedPath = escapePowerShellDoubleQuoted(`${info.shimsDir};${info.binDir};`);
+    const pathStmt = `$env:PATH = "${escapedPath}" + $env:PATH; `;
+    if (command.startsWith(pathStmt)) {
+      return command.slice(pathStmt.length);
+    }
+    const fnMatch =
+      /^Remove-Item (?:Function:\\[a-z0-9_-]+(?:,Function:\\[a-z0-9_-]+)*) -ErrorAction SilentlyContinue; /.exec(
+        command,
+      );
+    if (fnMatch) {
+      const rest = command.slice(fnMatch[0].length);
+      if (rest.startsWith(pathStmt)) {
+        return rest.slice(pathStmt.length);
+      }
+    }
+    return null;
+  }
+
+  const shimsPosix = toPosixPath(info.shimsDir);
+  const binPosix = toPosixPath(info.binDir);
+  const pathPrefix = escapeBashSingleQuoted(`${shimsPosix}:${binPosix}`);
+  const pathStmt = `export PATH=${pathPrefix}:"$PATH" && `;
+  if (command.startsWith(pathStmt)) {
+    return command.slice(pathStmt.length);
+  }
+  const fnMatch = /^unset -f (?:[a-z0-9_-]+(?: [a-z0-9_-]+)*) 2>\/dev\/null \|\| true; /.exec(
+    command,
+  );
+  if (fnMatch) {
+    const rest = command.slice(fnMatch[0].length);
+    if (rest.startsWith(pathStmt)) {
+      return rest.slice(pathStmt.length);
+    }
+  }
+  return null;
+}
+
+/**
+ * C3 Self-Protection: Evaluate file-write/edit tool calls to prevent an agent
+ * from modifying Safe Chain shims, harness hook configs, or safe-chain-guard itself.
+ */
+export function evaluateFileWrite(
+  filePaths: string[],
+  options: PolicyOptions = {},
+): PolicyDecision {
+  const platform: NodeJS.Platform = options.platform ?? process.platform;
+  const homeDir = options.homeDir ?? os.homedir();
+  const safeChainRoot = normalizeForComparison(path.join(homeDir, ".safe-chain"), platform);
+  const protectedFiles = [
+    path.join(homeDir, ".gemini", "config", "hooks.json"),
+    path.join(homeDir, ".claude", "settings.json"),
+    path.join(homeDir, ".codex", "hooks.json"),
+  ].map((p) => normalizeForComparison(p, platform));
+  const guardRoot = options.guardRootDir
+    ? normalizeForComparison(options.guardRootDir, platform)
+    : null;
+
+  for (const rawPath of filePaths) {
+    if (!rawPath) continue;
+    const norm = normalizeForComparison(rawPath, platform);
+    const sep = platform === "win32" ? "\\" : "/";
+
+    if (norm === safeChainRoot || norm.startsWith(`${safeChainRoot}${sep}`)) {
+      return {
+        action: "deny",
+        reason: `[safe-chain-guard] Blocked write to protected Aikido Safe Chain path: '${rawPath}'.`,
+      };
+    }
+
+    if (protectedFiles.includes(norm)) {
+      return {
+        action: "deny",
+        reason: `[safe-chain-guard] Blocked write to protected agent hook config: '${rawPath}'.`,
+      };
+    }
+
+    if (guardRoot && (norm === guardRoot || norm.startsWith(`${guardRoot}${sep}`))) {
+      return {
+        action: "deny",
+        reason: `[safe-chain-guard] Blocked write to safe-chain-guard installation directory: '${rawPath}'.`,
+      };
+    }
+  }
+
+  return { action: "allow" };
 }
 
 /**
  * Evaluate a shell command against the Safe Chain Guard policy.
  *
- * Hybrid mode (default):
- * 1. Hard-block any attempt to tamper with or disable Safe Chain.
- * 2. Hard-block explicit bypasses (direct binary paths like `/usr/bin/npm` or
- *    `C:\Program Files\nodejs\npm.cmd`, shell alias escapes like `\npm` or `command npm`).
- * 3. For normal package-fetching commands:
- *    - If Safe Chain binary or shims are missing -> fail closed (`deny`).
- *    - If already prepending Safe Chain PATH or `pathAlreadyProtected` -> `allow`.
- *    - Otherwise -> `rewrite` to prepend both `shimsDir` and `binDir` to `PATH`.
- *
- * Strict mode:
- * - Never rewrites; denies any unprotected package-fetching command unless
- *   `pathAlreadyProtected` or already explicitly prepended/wrapped.
+ * Security invariants:
+ * - Never trusts arbitrary substrings as proof of protection (C2: exact-prefix only).
+ * - Inverts the default on evasive/unmodeled constructs mentioning package managers (H1).
+ * - Never auto-approves arbitrary compound commands (C1: harnesses use `ask` or pure-only).
+ * - Fails closed when Safe Chain binary/shims are missing or nesting overflows (C3).
  */
 export function evaluateCommand(
   command: string,
@@ -139,11 +289,16 @@ export function evaluateCommand(
   const mode: EnforcementMode = options.mode ?? "hybrid";
   const platform: NodeJS.Platform = options.platform ?? process.platform;
   const shell: ShellFlavor = options.shell ?? (platform === "win32" ? "powershell" : "bash");
-  const info = options.safeChainInfo ?? detectSafeChainInstall(os.homedir(), platform);
+  const info = options.safeChainInfo ?? detectSafeChainInstall(options.homeDir ?? os.homedir(), platform);
 
-  const analysis = analyzeCommand(command);
+  // C2: Only strip an exact byte-for-byte prefix for this machine; STILL analyze the remainder!
+  const remainderAfterExactPrefix = stripExactSafeChainPrefix(command, info, shell);
+  const alreadyHasExactPrefix = remainderAfterExactPrefix !== null;
+  const effectiveCommand = remainderAfterExactPrefix ?? command;
 
-  // 1. Always hard-block tampering with Safe Chain itself
+  const analysis = analyzeCommand(effectiveCommand);
+
+  // 1. Always hard-block tampering with Safe Chain or safe-chain-guard
   if (analysis.tamperingReasons.length > 0) {
     return {
       action: "deny",
@@ -152,7 +307,16 @@ export function evaluateCommand(
     };
   }
 
-  // 2. If no package-fetching commands detected, allow untouched with zero friction
+  // 2. Inverted default (H1 + C3): hard-block evasive/unmodeled constructs
+  if (analysis.evasionReasons.length > 0) {
+    return {
+      action: "deny",
+      reason: `[safe-chain-guard] Blocked evasive/unmodeled construct: ${analysis.evasionReasons[0]}`,
+      analysis,
+    };
+  }
+
+  // 3. If no package-fetching commands detected, allow untouched (no permission override!)
   if (analysis.invocations.length === 0) {
     return {
       action: "allow",
@@ -160,7 +324,7 @@ export function evaluateCommand(
     };
   }
 
-  // 3. Always hard-block explicit bypasses (rewriting PATH cannot neutralize absolute paths or `command`)
+  // 4. Always hard-block explicit bypasses
   const explicitBypass = analysis.invocations.find((inv) => inv.isExplicitBypass);
   if (explicitBypass) {
     return {
@@ -172,7 +336,7 @@ export function evaluateCommand(
     };
   }
 
-  // 4. Fail closed if Safe Chain binary or shims are missing on disk
+  // 5. Fail closed if Safe Chain binary or shims are missing on disk
   if (!info.hasBinary || !info.hasShims) {
     const missingParts: string[] = [];
     if (!info.hasBinary) missingParts.push(`binary (${info.binDir})`);
@@ -187,8 +351,14 @@ export function evaluateCommand(
     };
   }
 
-  // 5. Idempotency: if the command already prepends shims+bin, or PATH is verified safe
-  if (analysis.alreadyProtected || options.pathAlreadyProtected) {
+  const detectedTools = [...new Set(analysis.invocations.map((inv) => inv.tool))];
+  const pathProtected =
+    typeof options.pathAlreadyProtected === "boolean"
+      ? options.pathAlreadyProtected
+      : false;
+
+  // 6. If exact prefix is already present OR PATH is verified protected, allow untouched
+  if (alreadyHasExactPrefix || pathProtected) {
     return {
       action: "allow",
       analysis,
@@ -199,7 +369,7 @@ export function evaluateCommand(
     ...new Set(analysis.invocations.map((inv) => `${inv.tool} ${inv.subcommand}`)),
   ].join(", ");
 
-  // 6. Strict mode blocks instead of rewriting
+  // 7. Strict mode blocks instead of rewriting
   if (mode === "strict") {
     return {
       action: "deny",
@@ -210,9 +380,8 @@ export function evaluateCommand(
     };
   }
 
-  // 7. Hybrid mode: transparently prepend Safe Chain shims + bin to PATH
-  const detectedTools = analysis.invocations.map((inv) => inv.tool);
-  const rewrittenCommand = prependSafeChainPath(command, info, shell, detectedTools);
+  // 8. Hybrid mode: prepend Safe Chain shims + bin (harnesses enforce C1 non-elevation!)
+  const rewrittenCommand = prependSafeChainPath(effectiveCommand, info, shell, detectedTools);
   return {
     action: "rewrite",
     reason: `[safe-chain-guard] Prepended Aikido Safe Chain shims & bin to PATH for: ${toolsSummary}.`,
