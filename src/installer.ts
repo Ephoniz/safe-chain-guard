@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { detectSafeChainInstall, ensurePosixShims } from "./policy.ts";
 import type { EnforcementMode, HarnessKind } from "./types.ts";
 
 export interface InstallOptions {
@@ -10,6 +11,7 @@ export interface InstallOptions {
   nodeExecPath?: string;
   mode?: EnforcementMode;
   homeDir?: string;
+  platform?: NodeJS.Platform;
   dryRun?: boolean;
 }
 
@@ -37,8 +39,7 @@ function readJsonOrEmpty(filePath: string): Record<string, unknown> {
 }
 
 /**
- * M3 Fix: True atomic config write (temp file + backup + rename) so a crash
- * mid-write never corrupts ~/.claude/settings.json or hooks.json.
+ * M3 Fix: True atomic config write (temp file + backup + rename).
  */
 function writeJsonAtomic(filePath: string, data: Record<string, unknown>): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -49,16 +50,16 @@ function writeJsonAtomic(filePath: string, data: Record<string, unknown>): void 
     try {
       fs.copyFileSync(filePath, `${filePath}.bak`);
     } catch {
-      // Best-effort backup; atomic rename still protects against partial writes
+      // Best-effort backup
     }
   }
   fs.renameSync(tmpPath, filePath);
 }
 
-function quotePathArg(p: string): string {
-  // Reject control characters or shell-expansion characters in installed paths
-  if (/[\r\n]/.test(p)) {
-    throw new Error(`Invalid newline in path: ${p}`);
+/** M2: Reject newlines and shell-expansion metacharacters ($ / % / `) in installed paths. */
+export function quotePathArg(p: string): string {
+  if (/[\r\n$%`]/.test(p)) {
+    throw new Error(`Unsafe shell-expansion character in path: '${p}'`);
   }
   return `"${p.replace(/"/g, '\\"')}"`;
 }
@@ -96,10 +97,24 @@ export function getConfigPath(harness: HarnessKind, homeDir: string): string {
 
 export function installHooks(options: InstallOptions): InstallActionResult[] {
   const homeDir = options.homeDir ?? os.homedir();
+  const platform = options.platform ?? process.platform;
   const mode: EnforcementMode = options.mode ?? "hybrid";
   const nodeExecPath = options.nodeExecPath ?? process.execPath;
   const dryRun = Boolean(options.dryRun);
   const results: InstallActionResult[] = [];
+
+  // B2: On Windows, generate extensionless POSIX shims when installing Claude Code (Git Bash)
+  let posixShimNote = "";
+  if (platform === "win32" && options.targets.includes("claude")) {
+    const info = detectSafeChainInstall(homeDir, platform);
+    if (!dryRun && info.hasBinary && info.hasShims) {
+      if (ensurePosixShims(info)) {
+        posixShimNote = ` + generated POSIX shims in ${info.posixShimsDir}`;
+      }
+    } else if (dryRun) {
+      posixShimNote = ` + would generate POSIX shims in ${info.posixShimsDir}`;
+    }
+  }
 
   for (const harness of options.targets) {
     const configPath = getConfigPath(harness, homeDir);
@@ -107,12 +122,11 @@ export function installHooks(options: InstallOptions): InstallActionResult[] {
     const config = readJsonOrEmpty(configPath);
 
     if (harness === "antigravity") {
-      // Register BOTH shell command guard AND file-write self-protection (C3)
       config[GUARD_MARKER] = {
         enabled: true,
         PreToolUse: [
           {
-            matcher: "run_command",
+            matcher: "run_command|mcp_agy-fast_fast_run_checks",
             hooks: [
               {
                 type: "command",
@@ -147,7 +161,6 @@ export function installHooks(options: InstallOptions): InstallActionResult[] {
       continue;
     }
 
-    // Claude Code (`~/.claude/settings.json`) and Codex CLI (`~/.codex/hooks.json`)
     const hooksObj =
       typeof config.hooks === "object" && config.hooks !== null && !Array.isArray(config.hooks)
         ? (config.hooks as Record<string, unknown>)
@@ -155,7 +168,7 @@ export function installHooks(options: InstallOptions): InstallActionResult[] {
     const existingPre = Array.isArray(hooksObj.PreToolUse) ? hooksObj.PreToolUse : [];
     const filtered = existingPre.filter((entry) => !isGuardHookGroup(entry));
 
-    const fileMatcher = harness === "claude" ? "Write|Edit|MultiEdit" : "apply_patch";
+    const fileMatcher = harness === "claude" ? "Write|Edit|MultiEdit|NotebookEdit" : "apply_patch";
 
     filtered.push(
       {
@@ -190,7 +203,7 @@ export function installHooks(options: InstallOptions): InstallActionResult[] {
     const extraHint =
       harness === "codex"
         ? " (Reminder: run '/hooks' in Codex CLI to trust the hook.)"
-        : "";
+        : posixShimNote;
     results.push({
       harness,
       configPath,

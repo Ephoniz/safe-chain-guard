@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { getConfigPath } from "./installer.ts";
-import { detectSafeChainInstall } from "./policy.ts";
+import { detectSafeChainInstall, toPosixPath } from "./policy.ts";
 import type { DoctorCheckResult, DoctorReport, HarnessKind } from "./types.ts";
 
 function runProbe(
@@ -26,14 +26,13 @@ function runProbe(
 
 function isSafeChainShimPath(resolvedPath: string): boolean {
   const norm = resolvedPath.toLowerCase().replace(/\\/g, "/");
-  return norm.includes("/.safe-chain/shims/");
+  return norm.includes("/.safe-chain/shims/") || norm.includes("/.safe-chain/posix-shims/");
 }
 
 function firstLine(text: string): string {
   return (text.split(/\r?\n/)[0] ?? "").trim();
 }
 
-/** M4: Verify shim contents genuinely invoke `safe-chain` (not overwritten with a passthrough). */
 function verifyShimIntegrity(shimsDir: string, platform: NodeJS.Platform): { ok: boolean; detail: string } {
   const npmShim = path.join(shimsDir, platform === "win32" ? "npm.cmd" : "npm");
   if (!fs.existsSync(npmShim)) {
@@ -50,7 +49,6 @@ function verifyShimIntegrity(shimsDir: string, platform: NodeJS.Platform): { ok:
   }
 }
 
-/** Extract installed safe-chain-guard command string from a harness config file. */
 function extractInstalledHookCommand(harness: HarnessKind, homeDir: string): string | null {
   const configPath = getConfigPath(harness, homeDir);
   if (!fs.existsSync(configPath)) return null;
@@ -81,7 +79,6 @@ function extractInstalledHookCommand(harness: HarnessKind, homeDir: string): str
   }
 }
 
-/** M4: Actually execute the installed hook command with a live bypass test payload and assert deny! */
 function probeInstalledHook(harness: HarnessKind, commandLine: string): boolean {
   const testPayload =
     harness === "antigravity"
@@ -119,6 +116,17 @@ function probeInstalledHook(harness: HarnessKind, commandLine: string): boolean 
   }
 }
 
+function findGitBash(): string | null {
+  const candidates = [
+    "C:\\Program Files\\Git\\bin\\bash.exe",
+    "C:\\Program Files\\Git\\usr\\bin\\bash.exe",
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return null;
+}
+
 export function runDoctor(
   homeDir: string = os.homedir(),
   platform: NodeJS.Platform = process.platform,
@@ -126,7 +134,6 @@ export function runDoctor(
   const safeChain = detectSafeChainInstall(homeDir, platform);
   const checks: DoctorCheckResult[] = [];
 
-  // 1. Safe Chain binary check
   if (safeChain.hasBinary) {
     checks.push({
       name: "safe-chain binary",
@@ -142,7 +149,6 @@ export function runDoctor(
     });
   }
 
-  // 2. Safe Chain shims directory + integrity check (M4)
   if (safeChain.hasShims) {
     const integrity = verifyShimIntegrity(safeChain.shimsDir, platform);
     checks.push({
@@ -163,7 +169,6 @@ export function runDoctor(
     });
   }
 
-  // 3. Non-interactive shell PATH probes
   if (platform === "win32") {
     const pwshNpm = runProbe("powershell", [
       "-NoProfile",
@@ -211,8 +216,44 @@ export function runDoctor(
         detail:
           "Important: Safe Chain's Windows shim (npm.cmd) checks 'where safe-chain' and silently falls back to raw unprotected npm if safe-chain.exe is missing from PATH!",
         remediation:
-          "safe-chain-guard hybrid mode automatically prepends BOTH shims and bin to PATH. If relying on global PATH alone, add ~/.safe-chain/bin too.",
+          "safe-chain-guard hybrid mode automatically prepends BOTH shims and bin to PATH.",
       });
+    }
+
+    // B2: Windows Git Bash POSIX shims check (for Claude Code on Windows)
+    const gitBash = findGitBash();
+    if (gitBash) {
+      if (!safeChain.hasPosixShims) {
+        checks.push({
+          name: "Windows Git Bash POSIX shims (Claude Code)",
+          status: "warn",
+          summary: `No extensionless POSIX shims found in ${safeChain.posixShimsDir}`,
+          detail: "Git Bash ignores Windows .cmd shims; Claude Code on Windows needs extensionless POSIX shims.",
+          remediation: "Run 'safe-chain-guard install --claude' to generate extensionless POSIX shims.",
+        });
+      } else {
+        const posixShims = toPosixPath(safeChain.posixShimsDir);
+        const posixBin = toPosixPath(safeChain.binDir);
+        const probe = runProbe(gitBash, [
+          "-c",
+          `export PATH='${posixShims}:${posixBin}':"$PATH" && command -v npm`,
+        ]);
+        const resolved = firstLine(probe.stdout);
+        checks.push(
+          probe.ok && isSafeChainShimPath(resolved)
+            ? {
+                name: "Windows Git Bash POSIX shims (Claude Code)",
+                status: "pass",
+                summary: `Git Bash resolves npm -> ${resolved}`,
+              }
+            : {
+                name: "Windows Git Bash POSIX shims (Claude Code)",
+                status: "fail",
+                summary: `Git Bash did not resolve npm to posix-shims (got '${resolved || "none"}')`,
+                remediation: "Re-run 'safe-chain-guard install --claude' to regenerate POSIX shims.",
+              },
+        );
+      }
     }
   } else {
     const shNpm = runProbe("sh", ["-c", "command -v npm 2>/dev/null || true"]);
@@ -259,7 +300,6 @@ export function runDoctor(
     );
   }
 
-  // 4. End-to-end live probe of installed harness hooks (M4)
   const harnesses: HarnessKind[] = ["antigravity", "claude", "codex"];
   const working: string[] = [];
   const broken: string[] = [];
@@ -281,7 +321,7 @@ export function runDoctor(
       status: "fail",
       summary: `Hook failed live bypass probe for: ${broken.join(", ")}`,
       detail: working.length > 0 ? `Working: ${working.join(", ")}` : undefined,
-      remediation: "Re-run 'safe-chain-guard install --all' so hook commands point to a valid Node & cli.ts path.",
+      remediation: "Re-run 'safe-chain-guard install --all' so hook commands point to a valid Node & dist/cli.js path.",
     });
   } else if (working.length > 0) {
     checks.push({
