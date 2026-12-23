@@ -3,11 +3,11 @@
     "enabled": true,
     "PreToolUse": [
       {
-        "matcher": "run_command",
+        "matcher": "run_command|mcp_agy-fast_fast_run_checks",
         "hooks": [
           {
             "type": "command",
-            "command": "node ./src/cli.ts hook --harness antigravity",
+            "command": "node ./dist/cli.js hook --harness antigravity",
             "timeout": 10
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ./src/cli.ts hook --harness antigravity",
+            "command": "node ./dist/cli.js hook --harness antigravity",
             "timeout": 10
           }
         ]

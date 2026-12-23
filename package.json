@@ -1,23 +1,37 @@
 {
   "name": "safe-chain-guard",
   "version": "0.1.0",
-  "description": "Deterministic PreToolUse harness guardrail that ensures Claude Code, OpenAI Codex CLI, and Antigravity never bypass Aikido Safe Chain during unattended vibe-coding.",
+  "description": "Deterministic PreToolUse harness guardrail that helps keep Claude Code, OpenAI Codex CLI, and Antigravity routed through Aikido Safe Chain.",
   "type": "module",
   "license": "MIT",
   "engines": {
-    "node": ">=22.18.0"
+    "node": ">=20.0.0"
   },
   "bin": {
-    "safe-chain-guard": "./src/cli.ts"
+    "safe-chain-guard": "./dist/cli.js"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
+  "files": [
+    "dist",
+    "hooks.json",
+    "plugin.json",
+    "rules"
+  ],
   "scripts": {
-    "test": "node --test test/*.test.ts",
-    "doctor": "node src/cli.ts doctor",
     "build": "tsc",
-    "typecheck": "tsc --noEmit"
+    "prepack": "npm run build",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "doctor": "node dist/cli.js doctor"
+  },
+  "devDependencies": {
+    "@types/node": "^22.18.0",
+    "typescript": "^5.8.0"
   },
   "keywords": [
     "aikido",
