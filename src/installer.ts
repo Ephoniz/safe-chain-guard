@@ -1,0 +1,245 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { EnforcementMode, HarnessKind } from "./types.ts";
+
+export interface InstallOptions {
+  targets: HarnessKind[];
+  cliPath: string;
+  mode?: EnforcementMode;
+  homeDir?: string;
+  dryRun?: boolean;
+}
+
+export interface InstallActionResult {
+  harness: HarnessKind;
+  configPath: string;
+  changed: boolean;
+  dryRun: boolean;
+  message: string;
+}
+
+const GUARD_MARKER = "safe-chain-guard";
+
+function readJsonOrEmpty(filePath: string): Record<string, unknown> {
+  if (!fs.existsSync(filePath)) {
+    return {};
+  }
+  const raw = fs.readFileSync(filePath, "utf8").trim();
+  if (!raw) return {};
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`Expected JSON object in ${filePath}`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function writeJsonAtomic(filePath: string, data: Record<string, unknown>): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+}
+
+function quoteForShell(p: string): string {
+  return `"${p.replace(/"/g, '\\"')}"`;
+}
+
+function buildHookCommand(cliPath: string, harness: HarnessKind, mode: EnforcementMode): string {
+  const modeFlag = mode === "strict" ? " --mode strict" : "";
+  return `node ${quoteForShell(cliPath)} hook --harness ${harness}${modeFlag}`;
+}
+
+function isGuardHookGroup(entry: unknown): boolean {
+  if (typeof entry !== "object" || entry === null) return false;
+  const rec = entry as Record<string, unknown>;
+  if (!Array.isArray(rec.hooks)) return false;
+  return rec.hooks.some((h) => {
+    if (typeof h !== "object" || h === null) return false;
+    const cmd = (h as Record<string, unknown>).command;
+    return typeof cmd === "string" && cmd.includes(GUARD_MARKER);
+  });
+}
+
+function getConfigPath(harness: HarnessKind, homeDir: string): string {
+  if (harness === "antigravity") {
+    return path.join(homeDir, ".gemini", "config", "hooks.json");
+  }
+  if (harness === "claude") {
+    return path.join(homeDir, ".claude", "settings.json");
+  }
+  return path.join(homeDir, ".codex", "hooks.json");
+}
+
+export function installHooks(options: InstallOptions): InstallActionResult[] {
+  const homeDir = options.homeDir ?? os.homedir();
+  const mode: EnforcementMode = options.mode ?? "hybrid";
+  const dryRun = Boolean(options.dryRun);
+  const results: InstallActionResult[] = [];
+
+  for (const harness of options.targets) {
+    const configPath = getConfigPath(harness, homeDir);
+    const command = buildHookCommand(options.cliPath, harness, mode);
+    const config = readJsonOrEmpty(configPath);
+
+    if (harness === "antigravity") {
+      config[GUARD_MARKER] = {
+        enabled: true,
+        PreToolUse: [
+          {
+            matcher: "run_command",
+            hooks: [
+              {
+                type: "command",
+                command,
+                timeout: 10,
+              },
+            ],
+          },
+        ],
+      };
+
+      if (!dryRun) {
+        writeJsonAtomic(configPath, config);
+      }
+      results.push({
+        harness,
+        configPath,
+        changed: true,
+        dryRun,
+        message: `${dryRun ? "[dry-run] Would write" : "Installed"} Antigravity PreToolUse hook (${mode} mode) in ${configPath}`,
+      });
+      continue;
+    }
+
+    // Claude Code (`~/.claude/settings.json`) and Codex CLI (`~/.codex/hooks.json`)
+    const hooksObj =
+      typeof config.hooks === "object" && config.hooks !== null && !Array.isArray(config.hooks)
+        ? (config.hooks as Record<string, unknown>)
+        : {};
+    const existingPre = Array.isArray(hooksObj.PreToolUse) ? hooksObj.PreToolUse : [];
+    const filtered = existingPre.filter((entry) => !isGuardHookGroup(entry));
+
+    filtered.push({
+      matcher: "Bash",
+      hooks: [
+        {
+          type: "command",
+          command,
+          timeout: 10,
+        },
+      ],
+    });
+
+    hooksObj.PreToolUse = filtered;
+    config.hooks = hooksObj;
+
+    if (!dryRun) {
+      writeJsonAtomic(configPath, config);
+    }
+
+    const extraHint =
+      harness === "codex"
+        ? " (Reminder: run '/hooks' in Codex CLI to trust the hook.)"
+        : "";
+    results.push({
+      harness,
+      configPath,
+      changed: true,
+      dryRun,
+      message: `${dryRun ? "[dry-run] Would write" : "Installed"} ${harness === "claude" ? "Claude Code" : "Codex CLI"} PreToolUse hook (${mode} mode) in ${configPath}${extraHint}`,
+    });
+  }
+
+  return results;
+}
+
+export function uninstallHooks(
+  targets: HarnessKind[],
+  homeDir: string = os.homedir(),
+  dryRun = false,
+): InstallActionResult[] {
+  const results: InstallActionResult[] = [];
+
+  for (const harness of targets) {
+    const configPath = getConfigPath(harness, homeDir);
+    if (!fs.existsSync(configPath)) {
+      results.push({
+        harness,
+        configPath,
+        changed: false,
+        dryRun,
+        message: `Skipped ${harness}: ${configPath} does not exist.`,
+      });
+      continue;
+    }
+
+    const config = readJsonOrEmpty(configPath);
+
+    if (harness === "antigravity") {
+      if (!(GUARD_MARKER in config)) {
+        results.push({
+          harness,
+          configPath,
+          changed: false,
+          dryRun,
+          message: `Skipped antigravity: '${GUARD_MARKER}' entry not present in ${configPath}.`,
+        });
+        continue;
+      }
+      delete config[GUARD_MARKER];
+      if (!dryRun) {
+        writeJsonAtomic(configPath, config);
+      }
+      results.push({
+        harness,
+        configPath,
+        changed: true,
+        dryRun,
+        message: `${dryRun ? "[dry-run] Would remove" : "Removed"} Antigravity hook from ${configPath}`,
+      });
+      continue;
+    }
+
+    const hooksObj =
+      typeof config.hooks === "object" && config.hooks !== null && !Array.isArray(config.hooks)
+        ? (config.hooks as Record<string, unknown>)
+        : null;
+    if (!hooksObj || !Array.isArray(hooksObj.PreToolUse)) {
+      results.push({
+        harness,
+        configPath,
+        changed: false,
+        dryRun,
+        message: `Skipped ${harness}: no PreToolUse hooks in ${configPath}.`,
+      });
+      continue;
+    }
+
+    const before = hooksObj.PreToolUse.length;
+    const afterList = hooksObj.PreToolUse.filter((entry) => !isGuardHookGroup(entry));
+    if (afterList.length === before) {
+      results.push({
+        harness,
+        configPath,
+        changed: false,
+        dryRun,
+        message: `Skipped ${harness}: no '${GUARD_MARKER}' hook found in ${configPath}.`,
+      });
+      continue;
+    }
+
+    hooksObj.PreToolUse = afterList;
+    config.hooks = hooksObj;
+    if (!dryRun) {
+      writeJsonAtomic(configPath, config);
+    }
+    results.push({
+      harness,
+      configPath,
+      changed: true,
+      dryRun,
+      message: `${dryRun ? "[dry-run] Would remove" : "Removed"} ${harness} hook from ${configPath}`,
+    });
+  }
+
+  return results;
+}
