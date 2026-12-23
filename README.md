@@ -2,6 +2,16 @@
 
 A zero-dependency TypeScript `PreToolUse` harness guardrail that helps keep **Claude Code**, **OpenAI Codex CLI**, and **Antigravity** routed through [Aikido Safe Chain](https://github.com/AikidoSec/safe-chain) during AI-assisted coding sessions.
 
+## Demo
+
+Two-layer protection in action:
+1. **Bypass blocked:** `safe-chain-guard` hard-denies `"C:\Program Files\nodejs\npm.cmd" install` before it executes.
+2. **Malware blocked:** When the agent retries bare `npm install`, the hook rewrites `PATH` and **Aikido Safe Chain** blocks `safe-chain-test` with `403 Forbidden`.
+
+<p align="center">
+ <img width="600" height="788" alt="demo-safe-chain-guard-light" src="https://github.com/user-attachments/assets/b6f171a2-f8a6-4b59-8fd2-dfbd38efd1d4" />
+</p>
+
 ## Threat Model (Read First)
 
 Be clear about what a `PreToolUse` command hook **can** and **cannot** enforce:
@@ -58,7 +68,14 @@ Use `--mode strict` to never rewrite commands and only permit installs when `PAT
 
 ## Quickstart
 
+### Live Health Check (`doctor`)
+
+<p align="left">
+  <img src="https://github.com/user-attachments/assets/bd0b1caa-3494-453c-8407-157f712ed474" alt="safe-chain-guard doctor all checks passing" width="860" />
+</p>
+
 Requirements: Node.js `>= 20` (zero runtime dependencies; compiled to `dist/` via `typescript` devDependency) and [Aikido Safe Chain](https://github.com/AikidoSec/safe-chain) (`safe-chain setup-ci`).
+
 
 ```bash
 # Install devDependencies and compile src/ -> dist/
@@ -86,3 +103,9 @@ npm test
 ## Native Antigravity Plugin
 
 The repository root itself is a self-contained native Antigravity plugin (`plugin.json`, `hooks.json`, `rules/AGENTS.md`, and `./dist/cli.js`). After running `npm run build` (or installing from npm, which includes `dist/`), copying it directly into `~/.gemini/config/plugins/safe-chain-guard` works out of the box with no external relative paths.
+
+## Status & Contributing
+
+`safe-chain-guard` is an **independent, community-maintained open-source project** (not officially affiliated with Aikido Security) built to complement [Aikido Safe Chain](https://github.com/AikidoSec/safe-chain).
+
+This tool is still in active early development (`v0.1.x`), and **contributions, bug reports, parser edge cases, and PRs are warmly welcomed!** If you hit a false positive, a new evasion vector, or a harness quirk on Windows/macOS/Linux, please open an issue or PR with a test case in `test/`.
