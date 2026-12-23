@@ -11,21 +11,22 @@ import {
 } from "../src/policy.ts";
 import type { SafeChainInstallInfo } from "../src/types.ts";
 
+// Identity theft is not a joke, Jim — nor is bypassing Safe Chain shims.
 const POSIX_INFO: SafeChainInstallInfo = {
   hasBinary: true,
   hasShims: true,
-  binDir: "/home/dev/.safe-chain/bin",
-  shimsDir: "/home/dev/.safe-chain/shims",
-  binaryPath: "/home/dev/.safe-chain/bin/safe-chain",
+  binDir: "/home/schrute/.safe-chain/bin",
+  shimsDir: "/home/schrute/.safe-chain/shims",
+  binaryPath: "/home/schrute/.safe-chain/bin/safe-chain",
   availableShims: ["npm", "npx", "pip", "pip3", "pnpm", "yarn", "uv"],
 };
 
 const WIN_INFO: SafeChainInstallInfo = {
   hasBinary: true,
   hasShims: true,
-  binDir: "C:\\Users\\Dev\\.safe-chain\\bin",
-  shimsDir: "C:\\Users\\Dev\\.safe-chain\\shims",
-  binaryPath: "C:\\Users\\Dev\\.safe-chain\\bin\\safe-chain.exe",
+  binDir: "C:\\Users\\Schrute\\.safe-chain\\bin",
+  shimsDir: "C:\\Users\\Schrute\\.safe-chain\\shims",
+  binaryPath: "C:\\Users\\Schrute\\.safe-chain\\bin\\safe-chain.exe",
   availableShims: ["npm", "npx", "pip", "pip3", "pnpm", "yarn", "uv"],
 };
 
@@ -94,7 +95,7 @@ test("C2: magic-substring allowlist bypasses are neutralized in both hybrid and 
 
 test("C3: exact prefix followed by explicit bypass or tampering is still denied", () => {
   const prefixedBypass =
-    `unset -f npm 2>/dev/null || true; export PATH='/home/dev/.safe-chain/shims:/home/dev/.safe-chain/bin':"$PATH" && /usr/bin/npm install evil`;
+    `unset -f npm 2>/dev/null || true; export PATH='/home/schrute/.safe-chain/shims:/home/schrute/.safe-chain/bin':"$PATH" && /usr/bin/npm install threat-level-midnight`;
   const res = evaluateCommand(prefixedBypass, {
     mode: "hybrid",
     platform: "linux",
@@ -217,7 +218,7 @@ test("C3 & M2: self-protection blocks guard uninstall, config/shim moves, regist
     assert.equal(d.action, "deny", `Expected DENY for protected write: ${target}`);
   }
 
-  const normalWrite = evaluateFileWrite([path.join(os.tmpdir(), "my-app", "index.ts")], {
+  const normalWrite = evaluateFileWrite([path.join(os.tmpdir(), "scranton-branch", "index.ts")], {
     homeDir: fakeHome,
     guardRootDir: guardDir,
   });

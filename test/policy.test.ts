@@ -6,31 +6,31 @@ import type { SafeChainInstallInfo } from "../src/types.ts";
 const READY_WIN_INFO: SafeChainInstallInfo = {
   hasBinary: true,
   hasShims: true,
-  binDir: "C:\\Users\\Dev\\.safe-chain\\bin",
-  shimsDir: "C:\\Users\\Dev\\.safe-chain\\shims",
-  binaryPath: "C:\\Users\\Dev\\.safe-chain\\bin\\safe-chain.exe",
+  binDir: "C:\\Users\\Dwight\\.safe-chain\\bin",
+  shimsDir: "C:\\Users\\Dwight\\.safe-chain\\shims",
+  binaryPath: "C:\\Users\\Dwight\\.safe-chain\\bin\\safe-chain.exe",
   availableShims: ["npm", "npx", "pip", "pnpm", "uv", "yarn"],
 };
 
 const READY_POSIX_INFO: SafeChainInstallInfo = {
   hasBinary: true,
   hasShims: true,
-  binDir: "/home/dev/.safe-chain/bin",
-  shimsDir: "/home/dev/.safe-chain/shims",
-  binaryPath: "/home/dev/.safe-chain/bin/safe-chain",
+  binDir: "/home/dwight/.safe-chain/bin",
+  shimsDir: "/home/dwight/.safe-chain/shims",
+  binaryPath: "/home/dwight/.safe-chain/bin/safe-chain",
   availableShims: ["npm", "npx", "pip", "pnpm", "uv", "yarn"],
 };
 
 test("toPosixPath converts Windows drive paths for Git Bash", () => {
   assert.equal(
-    toPosixPath("C:\\Users\\Maruan\\.safe-chain\\shims"),
-    "/c/Users/Maruan/.safe-chain/shims",
+    toPosixPath("C:\\Users\\Dwight\\.safe-chain\\shims"),
+    "/c/Users/Dwight/.safe-chain/shims",
   );
-  assert.equal(toPosixPath("/home/dev/.safe-chain/bin"), "/home/dev/.safe-chain/bin");
+  assert.equal(toPosixPath("/home/dwight/.safe-chain/bin"), "/home/dwight/.safe-chain/bin");
 });
 
 test("hybrid mode rewrites PowerShell installs to prepend BOTH shims and bin", () => {
-  const decision = evaluateCommand("npm install express", {
+  const decision = evaluateCommand("npm install dunder-mifflin-ui", {
     mode: "hybrid",
     platform: "win32",
     shell: "powershell",
@@ -40,12 +40,12 @@ test("hybrid mode rewrites PowerShell installs to prepend BOTH shims and bin", (
   assert.equal(decision.action, "rewrite");
   assert.ok(decision.rewrittenCommand);
   assert.ok(decision.rewrittenCommand.includes("Remove-Item Function:\\npm -ErrorAction SilentlyContinue;"));
-  assert.ok(decision.rewrittenCommand.includes("C:\\Users\\Dev\\.safe-chain\\shims;C:\\Users\\Dev\\.safe-chain\\bin;"));
-  assert.ok(decision.rewrittenCommand.endsWith("npm install express"));
+  assert.ok(decision.rewrittenCommand.includes("C:\\Users\\Dwight\\.safe-chain\\shims;C:\\Users\\Dwight\\.safe-chain\\bin;"));
+  assert.ok(decision.rewrittenCommand.endsWith("npm install dunder-mifflin-ui"));
 });
 
 test("hybrid mode rewrites Bash installs using POSIX paths (including Git Bash on Windows)", () => {
-  const decision = evaluateCommand("pip install httpx", {
+  const decision = evaluateCommand("pip install wuphf-notify", {
     mode: "hybrid",
     platform: "win32",
     shell: "bash",
@@ -55,13 +55,13 @@ test("hybrid mode rewrites Bash installs using POSIX paths (including Git Bash o
   assert.equal(decision.action, "rewrite");
   assert.equal(
     decision.rewrittenCommand,
-    `unset -f pip 2>/dev/null || true; export PATH='/c/Users/Dev/.safe-chain/shims:/c/Users/Dev/.safe-chain/bin':"$PATH" && pip install httpx`,
+    `unset -f pip 2>/dev/null || true; export PATH='/c/Users/Dwight/.safe-chain/shims:/c/Users/Dwight/.safe-chain/bin':"$PATH" && pip install wuphf-notify`,
   );
 });
 
 test("hybrid mode is idempotent when shims and bin are already prepended", () => {
   const alreadyWrapped =
-    'Remove-Item Function:\\npm -ErrorAction SilentlyContinue; $env:PATH = "C:\\Users\\Dev\\.safe-chain\\shims;C:\\Users\\Dev\\.safe-chain\\bin;" + $env:PATH; npm install express';
+    'Remove-Item Function:\\npm -ErrorAction SilentlyContinue; $env:PATH = "C:\\Users\\Dwight\\.safe-chain\\shims;C:\\Users\\Dwight\\.safe-chain\\bin;" + $env:PATH; npm install dunder-mifflin-ui';
   const decision = evaluateCommand(alreadyWrapped, {
     mode: "hybrid",
     platform: "win32",

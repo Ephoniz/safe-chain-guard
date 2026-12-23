@@ -107,7 +107,7 @@ test("flags explicit bypass vectors (absolute paths, Windows extensions, alias e
 });
 
 test("does not flag safe-chain owned shim paths as bypasses", () => {
-  const res = analyzeCommand('"C:\\Users\\Maruan\\.safe-chain\\shims\\npm.cmd" install express');
+  const res = analyzeCommand('"C:\\Users\\Dwight\\.safe-chain\\shims\\npm.cmd" install express');
   assert.equal(res.invocations.length, 1);
   assert.equal(res.invocations[0]!.isExplicitBypass, false);
 });
