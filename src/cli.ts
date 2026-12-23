@@ -1,11 +1,25 @@
 #!/usr/bin/env node
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatDoctorReport, runDoctor } from "./doctor.ts";
-import { formatHookOutput, inferShellFlavor, parseHookInput } from "./harnesses.ts";
+import {
+  formatDenyOutput,
+  formatHookOutput,
+  inferShellFlavor,
+  parseHookInput,
+} from "./harnesses.ts";
 import { installHooks, uninstallHooks } from "./installer.ts";
-import { evaluateCommand } from "./policy.ts";
+import {
+  detectSafeChainInstall,
+  evaluateCommand,
+  evaluateFileWrite,
+  isCurrentPathProtected,
+} from "./policy.ts";
 import type { EnforcementMode, HarnessKind, ShellFlavor } from "./types.ts";
+
+const PM_MENTION_REGEX =
+  /\b(npm|npx|pnpm|pnpx|yarn|bun|bunx|pip\d*|pipx|uv|uvx|poetry|pdm|rush|rushx|safe-chain)\b/i;
 
 function readStdin(): Promise<string> {
   return new Promise((resolve) => {
@@ -57,6 +71,11 @@ function collectTargets(args: string[]): HarnessKind[] {
   return targets;
 }
 
+function getGuardRootDir(): string {
+  const cliFile = path.resolve(fileURLToPath(import.meta.url));
+  return path.resolve(path.dirname(cliFile), "..");
+}
+
 function printHelp(): void {
   console.log(`safe-chain-guard — Deterministic PreToolUse guardrail for Aikido Safe Chain
 
@@ -68,10 +87,10 @@ Usage:
       Dry-run policy evaluation on a shell command and print the decision.
 
   safe-chain-guard doctor [--json]
-      Check Safe Chain binary, shims, non-interactive PATH resolution, and installed harness hooks.
+      Check Safe Chain binary, shims, shim integrity, non-interactive PATH, and live installed hooks.
 
   safe-chain-guard install (--antigravity | --claude | --codex | --all) [--mode hybrid|strict] [--dry-run]
-      Idempotently install PreToolUse hooks into selected agent harness configs.
+      Idempotently install PreToolUse shell + file-protection hooks into selected agent harness configs.
 
   safe-chain-guard uninstall (--antigravity | --claude | --codex | --all) [--dry-run]
       Remove safe-chain-guard entries from selected agent harness configs.
@@ -82,31 +101,79 @@ async function runHookCommand(args: string[]): Promise<void> {
   const forcedHarness = parseHarness(args);
   const mode = parseMode(args);
   const forcedShell = parseShell(args);
+  const fallbackHarness: HarnessKind = forcedHarness ?? "claude";
+  const guardRootDir = getGuardRootDir();
 
-  const rawStdin = (await readStdin()).trim();
-  if (!rawStdin) {
-    process.stdout.write("{}\n");
-    return;
-  }
-
-  let payload: unknown;
   try {
-    payload = JSON.parse(rawStdin);
-  } catch {
-    process.stdout.write("{}\n");
-    return;
-  }
+    const rawStdin = (await readStdin()).trim();
+    if (!rawStdin) {
+      // Nothing to evaluate; emit empty stdout (no-op)
+      return;
+    }
 
-  const parsed = parseHookInput(payload, forcedHarness);
-  if (!parsed.command) {
-    process.stdout.write("{}\n");
-    return;
-  }
+    let payload: unknown;
+    try {
+      payload = JSON.parse(rawStdin);
+    } catch {
+      // C3 Fail-closed: if malformed input mentions a package manager or safe-chain, deny!
+      if (PM_MENTION_REGEX.test(rawStdin)) {
+        const deny = formatDenyOutput(
+          fallbackHarness,
+          "[safe-chain-guard] Denied: malformed PreToolUse JSON payload referencing a package manager.",
+        );
+        process.stdout.write(`${JSON.stringify(deny)}\n`);
+      }
+      return;
+    }
 
-  const shell = forcedShell ?? inferShellFlavor(parsed.harness, process.platform);
-  const decision = evaluateCommand(parsed.command, { mode, shell });
-  const output = formatHookOutput(parsed, decision);
-  process.stdout.write(`${JSON.stringify(output)}\n`);
+    const parsed = parseHookInput(payload, forcedHarness);
+
+    // File-write / edit self-protection (C3)
+    if (parsed.command === null && parsed.filePaths.length > 0) {
+      const fileDecision = evaluateFileWrite(parsed.filePaths, {
+        guardRootDir,
+        homeDir: os.homedir(),
+      });
+      const out = formatHookOutput(parsed, fileDecision);
+      if (out !== null) {
+        process.stdout.write(`${JSON.stringify(out)}\n`);
+      }
+      return;
+    }
+
+    if (!parsed.command) {
+      return;
+    }
+
+    const shell = forcedShell ?? inferShellFlavor(parsed.harness, process.platform);
+    const info = detectSafeChainInstall(os.homedir(), process.platform);
+
+    // M1: In strict mode (and hybrid idempotency), inspect actual PATH ordering!
+    const pathAlreadyProtected =
+      mode === "strict"
+        ? isCurrentPathProtected(info, ["npm", "pip", "pnpm", "yarn", "uv"], process.env.PATH ?? "", process.platform)
+        : false;
+
+    const decision = evaluateCommand(parsed.command, {
+      mode,
+      shell,
+      safeChainInfo: info,
+      pathAlreadyProtected,
+      guardRootDir,
+    });
+    const output = formatHookOutput(parsed, decision);
+    if (output !== null) {
+      process.stdout.write(`${JSON.stringify(output)}\n`);
+    }
+  } catch (err) {
+    // C3 Fail-closed: never silently allow on unexpected internal error!
+    const msg = err instanceof Error ? err.message : String(err);
+    const deny = formatDenyOutput(
+      fallbackHarness,
+      `[safe-chain-guard] Fail-closed due to internal hook error: ${msg}`,
+    );
+    process.stdout.write(`${JSON.stringify(deny)}\n`);
+  }
 }
 
 function runCheckCommand(args: string[]): void {
@@ -114,7 +181,6 @@ function runCheckCommand(args: string[]): void {
   const harness = parseHarness(args) ?? "antigravity";
   const shell = parseShell(args) ?? inferShellFlavor(harness, process.platform);
 
-  // Extract first positional argument after `check` that isn't a flag value
   const positional: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const token = args[i]!;
@@ -130,22 +196,41 @@ function runCheckCommand(args: string[]): void {
 
   const command = positional.join(" ");
   if (!command) {
-    console.error("Error: provide a command string to check. Example: safe-chain-guard check \"npm install express\"");
+    console.error('Error: provide a command string to check. Example: safe-chain-guard check "npm install express"');
     process.exitCode = 1;
     return;
   }
 
-  const decision = evaluateCommand(command, { mode, shell });
-  console.log(JSON.stringify({
-    command,
+  const info = detectSafeChainInstall(os.homedir(), process.platform);
+  const pathAlreadyProtected =
+    mode === "strict"
+      ? isCurrentPathProtected(info, ["npm", "pip", "pnpm", "yarn", "uv"], process.env.PATH ?? "", process.platform)
+      : false;
+
+  const decision = evaluateCommand(command, {
     mode,
     shell,
-    action: decision.action,
-    reason: decision.reason ?? null,
-    rewrittenCommand: decision.rewrittenCommand ?? null,
-    invocations: decision.analysis.invocations,
-    tamperingReasons: decision.analysis.tamperingReasons,
-  }, null, 2));
+    safeChainInfo: info,
+    pathAlreadyProtected,
+  });
+  console.log(
+    JSON.stringify(
+      {
+        command,
+        mode,
+        shell,
+        action: decision.action,
+        reason: decision.reason ?? null,
+        rewrittenCommand: decision.rewrittenCommand ?? null,
+        isPurePackageCommand: decision.analysis?.isPurePackageCommand ?? false,
+        invocations: decision.analysis?.invocations ?? [],
+        tamperingReasons: decision.analysis?.tamperingReasons ?? [],
+        evasionReasons: decision.analysis?.evasionReasons ?? [],
+      },
+      null,
+      2,
+    ),
+  );
 
   if (decision.action === "deny") {
     process.exitCode = 2;

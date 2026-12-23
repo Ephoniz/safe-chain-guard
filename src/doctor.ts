@@ -2,14 +2,17 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { getConfigPath } from "./installer.ts";
 import { detectSafeChainInstall } from "./policy.ts";
-import type { DoctorCheckResult, DoctorReport } from "./types.ts";
+import type { DoctorCheckResult, DoctorReport, HarnessKind } from "./types.ts";
 
 function runProbe(
   cmd: string,
   args: string[],
+  input?: string,
 ): { ok: boolean; stdout: string; stderr: string } {
   const res = spawnSync(cmd, args, {
+    input,
     encoding: "utf8",
     timeout: 5000,
     windowsHide: true,
@@ -30,10 +33,87 @@ function firstLine(text: string): string {
   return (text.split(/\r?\n/)[0] ?? "").trim();
 }
 
-function checkHarnessInstalled(configPath: string, marker: string): boolean {
-  if (!fs.existsSync(configPath)) return false;
+/** M4: Verify shim contents genuinely invoke `safe-chain` (not overwritten with a passthrough). */
+function verifyShimIntegrity(shimsDir: string, platform: NodeJS.Platform): { ok: boolean; detail: string } {
+  const npmShim = path.join(shimsDir, platform === "win32" ? "npm.cmd" : "npm");
+  if (!fs.existsSync(npmShim)) {
+    return { ok: false, detail: `Expected shim ${npmShim} does not exist.` };
+  }
   try {
-    return fs.readFileSync(configPath, "utf8").includes(marker);
+    const content = fs.readFileSync(npmShim, "utf8");
+    if (content.toLowerCase().includes("safe-chain")) {
+      return { ok: true, detail: `Verified ${path.basename(npmShim)} invokes safe-chain.` };
+    }
+    return { ok: false, detail: `${npmShim} does not reference 'safe-chain' — shim may have been tampered with!` };
+  } catch (err) {
+    return { ok: false, detail: `Could not read ${npmShim}: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+/** Extract installed safe-chain-guard command string from a harness config file. */
+function extractInstalledHookCommand(harness: HarnessKind, homeDir: string): string | null {
+  const configPath = getConfigPath(harness, homeDir);
+  if (!fs.existsSync(configPath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(configPath, "utf8")) as Record<string, unknown>;
+    if (harness === "antigravity") {
+      const entry = parsed["safe-chain-guard"] as Record<string, unknown> | undefined;
+      if (!entry || entry.enabled === false || !Array.isArray(entry.PreToolUse)) return null;
+      const firstGroup = entry.PreToolUse[0] as Record<string, unknown> | undefined;
+      const firstHook = Array.isArray(firstGroup?.hooks) ? (firstGroup.hooks[0] as Record<string, unknown>) : undefined;
+      return typeof firstHook?.command === "string" ? firstHook.command : null;
+    }
+    const hooksObj = parsed.hooks as Record<string, unknown> | undefined;
+    const pre = Array.isArray(hooksObj?.PreToolUse) ? hooksObj.PreToolUse : [];
+    for (const group of pre) {
+      const g = group as Record<string, unknown>;
+      if (!Array.isArray(g.hooks)) continue;
+      for (const h of g.hooks) {
+        const cmd = (h as Record<string, unknown>).command;
+        if (typeof cmd === "string" && cmd.includes("safe-chain-guard")) {
+          return cmd;
+        }
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** M4: Actually execute the installed hook command with a live bypass test payload and assert deny! */
+function probeInstalledHook(harness: HarnessKind, commandLine: string): boolean {
+  const testPayload =
+    harness === "antigravity"
+      ? JSON.stringify({
+          hookEventName: "PreToolUse",
+          toolCall: {
+            name: "run_command",
+            args: { CommandLine: "/usr/bin/npm install safe-chain-test" },
+          },
+        })
+      : JSON.stringify({
+          hook_event_name: "PreToolUse",
+          tool_name: "Bash",
+          tool_input: { command: "/usr/bin/npm install safe-chain-test" },
+        });
+
+  const rawRes = spawnSync(commandLine, {
+    shell: true,
+    input: testPayload,
+    encoding: "utf8",
+    timeout: 5000,
+    windowsHide: true,
+  });
+  const stdout = (rawRes.stdout ?? "").trim();
+  if (rawRes.status !== 0 || !stdout) return false;
+  try {
+    const out = JSON.parse(stdout) as Record<string, unknown>;
+    if (harness === "antigravity") {
+      return out.decision === "deny";
+    }
+    const specific = out.hookSpecificOutput as Record<string, unknown> | undefined;
+    return specific?.permissionDecision === "deny";
   } catch {
     return false;
   }
@@ -62,24 +142,28 @@ export function runDoctor(
     });
   }
 
-  // 2. Safe Chain shims directory check
+  // 2. Safe Chain shims directory + integrity check (M4)
   if (safeChain.hasShims) {
+    const integrity = verifyShimIntegrity(safeChain.shimsDir, platform);
     checks.push({
-      name: "safe-chain shims",
-      status: "pass",
-      summary: `Found ${safeChain.availableShims.length} shims in ${safeChain.shimsDir}`,
-      detail: safeChain.availableShims.join(", "),
+      name: "safe-chain shims & integrity",
+      status: integrity.ok ? "pass" : "fail",
+      summary: integrity.ok
+        ? `Found ${safeChain.availableShims.length} shims (${integrity.detail})`
+        : integrity.detail,
+      detail: integrity.ok ? safeChain.availableShims.join(", ") : undefined,
+      remediation: integrity.ok ? undefined : "Re-run 'safe-chain setup-ci' to restore unmodified shims.",
     });
   } else {
     checks.push({
-      name: "safe-chain shims",
+      name: "safe-chain shims & integrity",
       status: "fail",
       summary: `No shims found in ${safeChain.shimsDir}`,
       remediation: "Run 'safe-chain setup-ci' to generate executable PATH shims.",
     });
   }
 
-  // 3. Non-interactive shell PATH probes (the exact vibe-coding gap!)
+  // 3. Non-interactive shell PATH probes
   if (platform === "win32") {
     const pwshNpm = runProbe("powershell", [
       "-NoProfile",
@@ -175,28 +259,44 @@ export function runDoctor(
     );
   }
 
-  // 4. Harness hook installation status
-  const agyHooksPath = path.join(homeDir, ".gemini", "config", "hooks.json");
-  const claudeSettingsPath = path.join(homeDir, ".claude", "settings.json");
-  const codexHooksPath = path.join(homeDir, ".codex", "hooks.json");
+  // 4. End-to-end live probe of installed harness hooks (M4)
+  const harnesses: HarnessKind[] = ["antigravity", "claude", "codex"];
+  const working: string[] = [];
+  const broken: string[] = [];
 
-  const installedHarnesses: string[] = [];
-  if (checkHarnessInstalled(agyHooksPath, "safe-chain-guard")) installedHarnesses.push("Antigravity");
-  if (checkHarnessInstalled(claudeSettingsPath, "safe-chain-guard")) installedHarnesses.push("Claude Code");
-  if (checkHarnessInstalled(codexHooksPath, "safe-chain-guard")) installedHarnesses.push("Codex CLI");
+  for (const h of harnesses) {
+    const cmd = extractInstalledHookCommand(h, homeDir);
+    if (!cmd) continue;
+    const label = h === "antigravity" ? "Antigravity" : h === "claude" ? "Claude Code" : "Codex CLI";
+    if (probeInstalledHook(h, cmd)) {
+      working.push(label);
+    } else {
+      broken.push(label);
+    }
+  }
 
-  checks.push({
-    name: "Harness hooks installed",
-    status: installedHarnesses.length > 0 ? "pass" : "warn",
-    summary:
-      installedHarnesses.length > 0
-        ? `Active for: ${installedHarnesses.join(", ")}`
-        : "No harness hooks installed yet",
-    remediation:
-      installedHarnesses.length > 0
-        ? undefined
-        : "Run 'safe-chain-guard install --antigravity --claude --codex' (or --dry-run first).",
-  });
+  if (broken.length > 0) {
+    checks.push({
+      name: "Installed harness hooks (live probe)",
+      status: "fail",
+      summary: `Hook failed live bypass probe for: ${broken.join(", ")}`,
+      detail: working.length > 0 ? `Working: ${working.join(", ")}` : undefined,
+      remediation: "Re-run 'safe-chain-guard install --all' so hook commands point to a valid Node & cli.ts path.",
+    });
+  } else if (working.length > 0) {
+    checks.push({
+      name: "Installed harness hooks (live probe)",
+      status: "pass",
+      summary: `Verified live deny response for: ${working.join(", ")}`,
+    });
+  } else {
+    checks.push({
+      name: "Installed harness hooks (live probe)",
+      status: "warn",
+      summary: "No harness hooks installed yet",
+      remediation: "Run 'safe-chain-guard install --antigravity --claude --codex' (or --dry-run first).",
+    });
+  }
 
   const healthy = !checks.some((c) => c.status === "fail");
   return { platform, safeChain, checks, healthy };
@@ -255,7 +355,7 @@ export function formatDoctorReport(
   lines.push(
     report.healthy
       ? paint(ANSI.green, "Overall: Safe Chain binary + shims are ready for safe-chain-guard hybrid enforcement.")
-      : paint(ANSI.red, "Overall: Action required — Safe Chain binary or shims are missing (guard will fail closed on installs)."),
+      : paint(ANSI.red, "Overall: Action required — resolve FAIL checks above (guard fails closed on missing/broken setup)."),
   );
   return lines.join("\n");
 }

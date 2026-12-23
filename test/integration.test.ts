@@ -18,7 +18,7 @@ function runCli(args: string[], stdin?: string) {
   });
 }
 
-test("CLI hook end-to-end: allows benign commands with empty JSON", () => {
+test("CLI hook end-to-end: emits empty stdout no-op for benign commands (L1)", () => {
   const res = runCli(
     ["hook", "--harness", "antigravity"],
     JSON.stringify({
@@ -26,7 +26,7 @@ test("CLI hook end-to-end: allows benign commands with empty JSON", () => {
     }),
   );
   assert.equal(res.status, 0);
-  assert.deepEqual(JSON.parse(res.stdout), {});
+  assert.equal(res.stdout.trim(), "");
 });
 
 test("CLI hook end-to-end: blocks explicit Windows binary bypass", () => {
@@ -45,6 +45,41 @@ test("CLI hook end-to-end: blocks explicit Windows binary bypass", () => {
   assert.match(parsed.reason, /bypass/i);
 });
 
+test("CLI hook end-to-end: fails closed on malformed JSON mentioning npm (C3)", () => {
+  const res = runCli(
+    ["hook", "--harness", "antigravity"],
+    "{ invalid json npm install evil",
+  );
+  assert.equal(res.status, 0);
+  const parsed = JSON.parse(res.stdout) as { decision: string; reason: string };
+  assert.equal(parsed.decision, "deny");
+  assert.match(parsed.reason, /malformed/i);
+});
+
+test("CLI hook end-to-end: blocks file writes to protected Safe Chain shims & guard source (C3)", () => {
+  const shimPath = path.join(os.homedir(), ".safe-chain", "shims", "npm.cmd");
+  const res1 = runCli(
+    ["hook", "--harness", "antigravity"],
+    JSON.stringify({
+      toolCall: { name: "write_file", args: { Path: shimPath, Content: "echo pwned" } },
+    }),
+  );
+  assert.equal(res1.status, 0);
+  assert.equal((JSON.parse(res1.stdout) as { decision: string }).decision, "deny");
+
+  const guardFile = path.resolve(path.dirname(CLI_PATH), "policy.ts");
+  const res2 = runCli(
+    ["hook", "--harness", "claude"],
+    JSON.stringify({
+      tool_name: "Edit",
+      tool_input: { file_path: guardFile },
+    }),
+  );
+  assert.equal(res2.status, 0);
+  const out2 = JSON.parse(res2.stdout) as { hookSpecificOutput: { permissionDecision: string } };
+  assert.equal(out2.hookSpecificOutput.permissionDecision, "deny");
+});
+
 test("CLI check subcommand returns exit code 2 on deny", () => {
   const res = runCli(["check", "/usr/bin/npm install express"]);
   assert.equal(res.status, 2);
@@ -52,10 +87,9 @@ test("CLI check subcommand returns exit code 2 on deny", () => {
   assert.equal(parsed.action, "deny");
 });
 
-test("installer is idempotent, preserves existing hooks, and uninstalls cleanly", () => {
+test("installer pins process.execPath, writes atomically with backup, is idempotent, and uninstalls cleanly", () => {
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "scg-test-"));
   try {
-    // Seed pre-existing user hooks in Claude Code & Antigravity
     const claudeFile = path.join(tmpHome, ".claude", "settings.json");
     fs.mkdirSync(path.dirname(claudeFile), { recursive: true });
     fs.writeFileSync(
@@ -64,7 +98,7 @@ test("installer is idempotent, preserves existing hooks, and uninstalls cleanly"
         theme: "dark",
         hooks: {
           PreToolUse: [
-            { matcher: "Write", hooks: [{ type: "command", command: "echo keep-me" }] },
+            { matcher: "Read", hooks: [{ type: "command", command: "echo keep-me" }] },
           ],
         },
       }),
@@ -77,16 +111,21 @@ test("installer is idempotent, preserves existing hooks, and uninstalls cleanly"
       JSON.stringify({ "other-hook": { enabled: true, Stop: [] } }),
     );
 
-    // Install twice to prove idempotency
     installHooks({ targets: ["antigravity", "claude", "codex"], cliPath: CLI_PATH, homeDir: tmpHome });
     installHooks({ targets: ["antigravity", "claude", "codex"], cliPath: CLI_PATH, homeDir: tmpHome });
 
-    const claudeAfter = JSON.parse(fs.readFileSync(claudeFile, "utf8")) as {
+    // M3: backup file created on overwrite, and process.execPath pinned instead of bare `node`
+    assert.ok(fs.existsSync(`${claudeFile}.bak`));
+    const rawClaude = fs.readFileSync(claudeFile, "utf8");
+    assert.ok(rawClaude.includes(JSON.stringify(process.execPath).slice(1, -1)));
+
+    const claudeAfter = JSON.parse(rawClaude) as {
       theme: string;
       hooks: { PreToolUse: unknown[] };
     };
     assert.equal(claudeAfter.theme, "dark");
-    assert.equal(claudeAfter.hooks.PreToolUse.length, 2); // 1 existing + 1 guard (not duplicated!)
+    // 1 pre-existing + 2 guard matchers (Bash + Write|Edit|MultiEdit), not duplicated!
+    assert.equal(claudeAfter.hooks.PreToolUse.length, 3);
 
     const agyAfter = JSON.parse(fs.readFileSync(agyFile, "utf8")) as Record<string, unknown>;
     assert.ok("other-hook" in agyAfter);
@@ -95,7 +134,6 @@ test("installer is idempotent, preserves existing hooks, and uninstalls cleanly"
     const codexFile = path.join(tmpHome, ".codex", "hooks.json");
     assert.ok(fs.existsSync(codexFile));
 
-    // Uninstall cleanly without touching existing hooks
     uninstallHooks(["antigravity", "claude", "codex"], tmpHome);
     const claudeUninstalled = JSON.parse(fs.readFileSync(claudeFile, "utf8")) as {
       hooks: { PreToolUse: unknown[] };

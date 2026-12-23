@@ -13,7 +13,7 @@ const WIN_INFO: SafeChainInstallInfo = {
   availableShims: ["npm", "pip"],
 };
 
-test("Antigravity adapter parses toolCall.args.CommandLine and emits strict protojson overwrite/deny", () => {
+test("Antigravity adapter parses CommandLine, emits ask+overwrite for pure install, deny on bypass, null on benign", () => {
   const stdin = {
     hookEventName: "PreToolUse",
     toolCall: {
@@ -27,6 +27,7 @@ test("Antigravity adapter parses toolCall.args.CommandLine and emits strict prot
   assert.equal(parsed.command, "npm install express");
   assert.equal(inferShellFlavor("antigravity", "win32"), "powershell");
 
+  // Pure install -> C1: decision is "ask" (never auto-grants "allow"!)
   const rewriteDecision = evaluateCommand(parsed.command!, {
     mode: "hybrid",
     platform: "win32",
@@ -34,12 +35,14 @@ test("Antigravity adapter parses toolCall.args.CommandLine and emits strict prot
     safeChainInfo: WIN_INFO,
   });
   const out = formatHookOutput(parsed, rewriteDecision);
-  assert.equal(out.decision, "allow");
+  assert.ok(out !== null);
+  assert.equal(out.decision, "ask");
   assert.deepEqual(Object.keys(out).sort(), ["decision", "overwrite", "reason"]);
   const overwrite = out.overwrite as Record<string, unknown>;
   assert.equal(typeof overwrite.CommandLine, "string");
   assert.ok((overwrite.CommandLine as string).includes(".safe-chain\\shims"));
 
+  // Explicit bypass -> deny
   const denyDecision = evaluateCommand('"C:\\Program Files\\nodejs\\npm.cmd" install express', {
     mode: "hybrid",
     platform: "win32",
@@ -47,12 +50,21 @@ test("Antigravity adapter parses toolCall.args.CommandLine and emits strict prot
     safeChainInfo: WIN_INFO,
   });
   const denyOut = formatHookOutput(parsed, denyDecision);
+  assert.ok(denyOut !== null);
   assert.equal(denyOut.decision, "deny");
-  assert.equal(typeof denyOut.reason, "string");
   assert.equal("overwrite" in denyOut, false);
+
+  // Benign command -> L1: null (empty stdout no-op, never auto-approves)
+  const benignDecision = evaluateCommand("git status", {
+    mode: "hybrid",
+    platform: "win32",
+    shell: "powershell",
+    safeChainInfo: WIN_INFO,
+  });
+  assert.equal(formatHookOutput(parsed, benignDecision), null);
 });
 
-test("Claude Code adapter preserves sibling tool_input fields inside updatedInput", () => {
+test("Claude Code adapter emits ask+updatedInput preserving sibling tool_input fields", () => {
   const stdin = {
     hook_event_name: "PreToolUse",
     tool_name: "Bash",
@@ -81,38 +93,52 @@ test("Claude Code adapter preserves sibling tool_input fields inside updatedInpu
   };
 
   assert.equal(out.hookSpecificOutput.hookEventName, "PreToolUse");
-  assert.equal(out.hookSpecificOutput.permissionDecision, "allow");
+  assert.equal(out.hookSpecificOutput.permissionDecision, "ask");
   assert.equal(out.hookSpecificOutput.updatedInput.description, "Install express");
   assert.equal(out.hookSpecificOutput.updatedInput.timeout, 30000);
   assert.match(out.hookSpecificOutput.updatedInput.command as string, /export PATH=/);
 });
 
-test("Codex CLI adapter emits permissionDecision deny on explicit bypass", () => {
-  const stdin = {
+test("Codex CLI adapter allows pure rewrite with updatedInput and denies bypass/compound commands", () => {
+  const pureStdin = {
     turn_id: "turn_123",
     tool_name: "Bash",
     tool_input: {
-      command: "\\npm install express",
+      command: "cd app && npm install express",
     },
   };
-  const parsed = parseHookInput(stdin);
-  assert.equal(parsed.harness, "codex");
+  const parsedPure = parseHookInput(pureStdin);
+  assert.equal(parsedPure.harness, "codex");
 
-  const decision = evaluateCommand(parsed.command!, {
+  const pureDecision = evaluateCommand(parsedPure.command!, {
     mode: "hybrid",
     platform: "linux",
     shell: "bash",
     safeChainInfo: WIN_INFO,
   });
-  const out = formatHookOutput(parsed, decision) as {
+  const pureOut = formatHookOutput(parsedPure, pureDecision) as {
+    hookSpecificOutput: {
+      permissionDecision: string;
+      updatedInput: Record<string, unknown>;
+    };
+  };
+  assert.equal(pureOut.hookSpecificOutput.permissionDecision, "allow");
+  assert.match(pureOut.hookSpecificOutput.updatedInput.command as string, /export PATH=/);
+
+  const bypassDecision = evaluateCommand("\\npm install express", {
+    mode: "hybrid",
+    platform: "linux",
+    shell: "bash",
+    safeChainInfo: WIN_INFO,
+  });
+  const bypassOut = formatHookOutput(parsedPure, bypassDecision) as {
     hookSpecificOutput: {
       hookEventName: string;
       permissionDecision: string;
       permissionDecisionReason: string;
     };
   };
-
-  assert.equal(out.hookSpecificOutput.hookEventName, "PreToolUse");
-  assert.equal(out.hookSpecificOutput.permissionDecision, "deny");
-  assert.match(out.hookSpecificOutput.permissionDecisionReason, /bypass/i);
+  assert.equal(bypassOut.hookSpecificOutput.hookEventName, "PreToolUse");
+  assert.equal(bypassOut.hookSpecificOutput.permissionDecision, "deny");
+  assert.match(bypassOut.hookSpecificOutput.permissionDecisionReason, /bypass/i);
 });

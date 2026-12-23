@@ -6,6 +6,8 @@ import type { EnforcementMode, HarnessKind } from "./types.ts";
 export interface InstallOptions {
   targets: HarnessKind[];
   cliPath: string;
+  /** Pin the Node executable (defaults to `process.execPath`, M3). */
+  nodeExecPath?: string;
   mode?: EnforcementMode;
   homeDir?: string;
   dryRun?: boolean;
@@ -34,18 +36,41 @@ function readJsonOrEmpty(filePath: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
+/**
+ * M3 Fix: True atomic config write (temp file + backup + rename) so a crash
+ * mid-write never corrupts ~/.claude/settings.json or hooks.json.
+ */
 function writeJsonAtomic(filePath: string, data: Record<string, unknown>): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+  const serialized = `${JSON.stringify(data, null, 2)}\n`;
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpPath, serialized, "utf8");
+  if (fs.existsSync(filePath)) {
+    try {
+      fs.copyFileSync(filePath, `${filePath}.bak`);
+    } catch {
+      // Best-effort backup; atomic rename still protects against partial writes
+    }
+  }
+  fs.renameSync(tmpPath, filePath);
 }
 
-function quoteForShell(p: string): string {
+function quotePathArg(p: string): string {
+  // Reject control characters or shell-expansion characters in installed paths
+  if (/[\r\n]/.test(p)) {
+    throw new Error(`Invalid newline in path: ${p}`);
+  }
   return `"${p.replace(/"/g, '\\"')}"`;
 }
 
-function buildHookCommand(cliPath: string, harness: HarnessKind, mode: EnforcementMode): string {
+function buildHookCommand(
+  nodeExecPath: string,
+  cliPath: string,
+  harness: HarnessKind,
+  mode: EnforcementMode,
+): string {
   const modeFlag = mode === "strict" ? " --mode strict" : "";
-  return `node ${quoteForShell(cliPath)} hook --harness ${harness}${modeFlag}`;
+  return `${quotePathArg(nodeExecPath)} ${quotePathArg(cliPath)} hook --harness ${harness}${modeFlag}`;
 }
 
 function isGuardHookGroup(entry: unknown): boolean {
@@ -59,7 +84,7 @@ function isGuardHookGroup(entry: unknown): boolean {
   });
 }
 
-function getConfigPath(harness: HarnessKind, homeDir: string): string {
+export function getConfigPath(harness: HarnessKind, homeDir: string): string {
   if (harness === "antigravity") {
     return path.join(homeDir, ".gemini", "config", "hooks.json");
   }
@@ -72,20 +97,32 @@ function getConfigPath(harness: HarnessKind, homeDir: string): string {
 export function installHooks(options: InstallOptions): InstallActionResult[] {
   const homeDir = options.homeDir ?? os.homedir();
   const mode: EnforcementMode = options.mode ?? "hybrid";
+  const nodeExecPath = options.nodeExecPath ?? process.execPath;
   const dryRun = Boolean(options.dryRun);
   const results: InstallActionResult[] = [];
 
   for (const harness of options.targets) {
     const configPath = getConfigPath(harness, homeDir);
-    const command = buildHookCommand(options.cliPath, harness, mode);
+    const command = buildHookCommand(nodeExecPath, options.cliPath, harness, mode);
     const config = readJsonOrEmpty(configPath);
 
     if (harness === "antigravity") {
+      // Register BOTH shell command guard AND file-write self-protection (C3)
       config[GUARD_MARKER] = {
         enabled: true,
         PreToolUse: [
           {
             matcher: "run_command",
+            hooks: [
+              {
+                type: "command",
+                command,
+                timeout: 10,
+              },
+            ],
+          },
+          {
+            matcher: "write_file|edit_file|mcp_agy-fast_fast_apply_edits",
             hooks: [
               {
                 type: "command",
@@ -105,7 +142,7 @@ export function installHooks(options: InstallOptions): InstallActionResult[] {
         configPath,
         changed: true,
         dryRun,
-        message: `${dryRun ? "[dry-run] Would write" : "Installed"} Antigravity PreToolUse hook (${mode} mode) in ${configPath}`,
+        message: `${dryRun ? "[dry-run] Would write" : "Installed"} Antigravity PreToolUse shell + file-protection hooks (${mode} mode) in ${configPath}`,
       });
       continue;
     }
@@ -118,16 +155,30 @@ export function installHooks(options: InstallOptions): InstallActionResult[] {
     const existingPre = Array.isArray(hooksObj.PreToolUse) ? hooksObj.PreToolUse : [];
     const filtered = existingPre.filter((entry) => !isGuardHookGroup(entry));
 
-    filtered.push({
-      matcher: "Bash",
-      hooks: [
-        {
-          type: "command",
-          command,
-          timeout: 10,
-        },
-      ],
-    });
+    const fileMatcher = harness === "claude" ? "Write|Edit|MultiEdit" : "apply_patch";
+
+    filtered.push(
+      {
+        matcher: "Bash",
+        hooks: [
+          {
+            type: "command",
+            command,
+            timeout: 10,
+          },
+        ],
+      },
+      {
+        matcher: fileMatcher,
+        hooks: [
+          {
+            type: "command",
+            command,
+            timeout: 10,
+          },
+        ],
+      },
+    );
 
     hooksObj.PreToolUse = filtered;
     config.hooks = hooksObj;
@@ -145,7 +196,7 @@ export function installHooks(options: InstallOptions): InstallActionResult[] {
       configPath,
       changed: true,
       dryRun,
-      message: `${dryRun ? "[dry-run] Would write" : "Installed"} ${harness === "claude" ? "Claude Code" : "Codex CLI"} PreToolUse hook (${mode} mode) in ${configPath}${extraHint}`,
+      message: `${dryRun ? "[dry-run] Would write" : "Installed"} ${harness === "claude" ? "Claude Code" : "Codex CLI"} PreToolUse shell + file-protection hooks (${mode} mode) in ${configPath}${extraHint}`,
     });
   }
 
