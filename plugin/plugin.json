@@ -1,0 +1,4 @@
+{
+  "name": "safe-chain-guard",
+  "description": "Deterministic PreToolUse guardrail ensuring Aikido Safe Chain is never bypassed by AI coding agents in non-interactive shells."
+}
