@@ -3,6 +3,7 @@ import type {
   CommandAnalysis,
   PackageInvocation,
   ParsedSegment,
+  ShellFlavor,
 } from "./types.ts";
 
 const MAX_NESTING_DEPTH = 3;
@@ -137,7 +138,7 @@ const SHELL_WRAPPERS = new Set([
 
 const EVAL_WRAPPERS = new Set(["eval", "iex", "invoke-expression"]);
 
-/** Unmodeled execution wrappers that can hide package manager invocations. */
+/** Unmodeled execution wrappers that can hide package manager invocations (H1 + H2). */
 const EVASIVE_EXEC_WRAPPERS = new Set([
   "timeout",
   "xargs",
@@ -148,10 +149,48 @@ const EVASIVE_EXEC_WRAPPERS = new Set([
   "invoke-command",
   "icm",
   "call",
+  "doas",
+  "su",
+  "wsl",
+  "find",
+  "script",
+  "set-alias",
+  "sal",
+  "new-alias",
+]);
+
+/** Shell compound keywords stripped before the actual command (H2). */
+const SHELL_CONTROL_KEYWORDS = new Set([
+  "!",
+  "if",
+  "then",
+  "elif",
+  "else",
+  "fi",
+  "do",
+  "done",
+  "try",
+  "catch",
+  "finally",
+  "while",
+  "until",
 ]);
 
 /** Pure directory-change commands allowed alongside package installs in compound pure commands. */
 const SAFE_NAV_COMMANDS = new Set(["cd", "set-location", "sl", "pushd", "push-location"]);
+
+/** Read-only output filters allowed after `|` on `ask`-mode harnesses (M1, never on Codex `allow`). */
+const SAFE_READONLY_PIPE_SINKS = new Set([
+  "tail",
+  "head",
+  "cat",
+  "select-object",
+  "select",
+  "out-string",
+  "measure-object",
+  "wc",
+  "more",
+]);
 
 const TRANSPARENT_PREFIXES = new Set([
   "env",
@@ -160,7 +199,6 @@ const TRANSPARENT_PREFIXES = new Set([
   "nice",
   "ionice",
   "stdbuf",
-  "corepack",
 ]);
 
 /** Global flags that consume the following argument before the subcommand token. */
@@ -201,30 +239,37 @@ const FLAGS_WITH_VALUE = new Set([
 const PM_KEYWORD_REGEX =
   /\b(npm|npx|pnpm|pnpx|yarn|bun|bunx|pip\d*(?:\.\d+)*|pipx|uv|uvx|poetry|pdm|rush|rushx|npm-cli\.js)\b/i;
 
+const INSTALL_ACTION_REGEX =
+  /\b(install|add|dlx|ci|upgrade|update|sync|wheel|download|pack|dedupe)\b/i;
+
 const OBFUSCATED_PM_REGEX =
-  /(?:^|[\s;&|("'`])(?:n[\\`^]p[\\`^]?m|np[\\`^]m|n[\\`^]px|p[\\`^]i[\\`^]?p|pi[\\`^]p|p[\\`^]npm|y[\\`^]arn|b[\\`^]un|u[\\`^]v|po[\\`^]etry|pd[\\`^]m)(?:[\s"']|$)/i;
+  /(?:^|[\s;&|("'`{])(?:n[\\`^]p[\\`^]?m|np[\\`^]m|n[\\`^]px|p[\\`^]i[\\`^]?p|pi[\\`^]p|p[\\`^]npm|y[\\`^]arn|b[\\`^]un|u[\\`^]v|po[\\`^]etry|pd[\\`^]m)(?:[\s"'}]|$)/i;
 
 const FUNCTION_SHADOW_REGEX =
-  /(?:^|[;\n&|]\s*)(?:function\s+)?(npm|npx|pnpm|pnpx|yarn|bun|bunx|pip\d*|pipx|uv|uvx|poetry|pdm)\s*(?:\(\s*\))?\s*\{/i;
+  /(?:^|[;\n&|{]\s*)(?:function\s+)?(npm|npx|pnpm|pnpx|yarn|bun|bunx|pip\d*|pipx|uv|uvx|poetry|pdm)\s*(?:\(\s*\))?\s*\{/i;
 
+// Matches PowerShell -e, -ec, -en, -enc, -enco, -encod, -encode, ..., -encodedcommand (H2)
 const ENCODED_PS_REGEX =
-  /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n;|&]*\s-(?:encodedcommand|enc|ec|e)\s+[A-Za-z0-9+/=]{8,}/i;
+  /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n;|&]*\s-e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?|c)?\s+[A-Za-z0-9+/=]{8,}/i;
 
 const PIPE_TO_SHELL_REGEX =
   /\|\s*(?:\/[^\s]*\/)?(?:sh|bash|zsh|dash|ash|powershell|pwsh|cmd|iex|invoke-expression)(?:\.exe)?(?:\s|$)/i;
 
 /**
  * Splits a shell command line into segments on unquoted control operators
- * (`&&`, `||`, `;`, `|`, `&`, newlines, subshell parens) and tokenizes each
- * segment while respecting single quotes, double quotes, and escapes.
+ * (`&&`, `||`, `;`, `|`, `&`, newlines, subshell parens, `{`/`}`) and tokenizes
+ * each segment while tracking the operator that preceded it.
  */
-export function splitAndTokenize(command: string): Array<{ raw: string; tokens: string[] }> {
-  const results: Array<{ raw: string; tokens: string[] }> = [];
+export function splitAndTokenize(
+  command: string,
+): Array<{ raw: string; tokens: string[]; precedingOperator: string }> {
+  const results: Array<{ raw: string; tokens: string[]; precedingOperator: string }> = [];
   let tokens: string[] = [];
   let current = "";
   let hasToken = false;
   let segStart = 0;
   let quote: "'" | '"' | null = null;
+  let precedingOperator = "";
 
   const pushToken = (): void => {
     if (hasToken || current.length > 0) {
@@ -234,13 +279,14 @@ export function splitAndTokenize(command: string): Array<{ raw: string; tokens: 
     }
   };
 
-  const pushSegment = (endIndex: number): void => {
+  const pushSegment = (endIndex: number, nextOperator: string): void => {
     pushToken();
     const raw = command.slice(segStart, endIndex).trim();
     if (tokens.length > 0) {
-      results.push({ raw, tokens });
+      results.push({ raw, tokens, precedingOperator });
     }
     tokens = [];
+    precedingOperator = nextOperator;
   };
 
   for (let i = 0; i < command.length; i++) {
@@ -289,35 +335,42 @@ export function splitAndTokenize(command: string): Array<{ raw: string; tokens: 
     }
 
     // Control operators
-    if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) {
-      pushSegment(i);
+    if (ch === "&" && next === "&") {
+      pushSegment(i, "&&");
+      i++;
+      segStart = i + 1;
+      continue;
+    }
+
+    if (ch === "|" && next === "|") {
+      pushSegment(i, "||");
       i++;
       segStart = i + 1;
       continue;
     }
 
     if (ch === ";" || ch === "|" || ch === "\n" || ch === "\r") {
-      pushSegment(i);
+      pushSegment(i, ch === "\r" ? "\n" : ch);
       segStart = i + 1;
       continue;
     }
 
-    // Subshell / grouping delimiters: `(npm install foo)` or `$(npm install foo)`
+    // Subshell / grouping delimiters: `(npm install)`, `$(npm install)`, `{ npm install; }` (H2)
     if (ch === "$" && next === "(") {
-      pushSegment(i);
+      pushSegment(i, "$(");
       i++;
       segStart = i + 1;
       continue;
     }
 
-    if (ch === "(" || ch === ")") {
-      pushSegment(i);
+    if (ch === "(" || ch === ")" || ch === "{" || ch === "}") {
+      pushSegment(i, ch);
       segStart = i + 1;
       continue;
     }
 
     if (ch === "&" && next !== "&") {
-      pushSegment(i);
+      pushSegment(i, "&");
       segStart = i + 1;
       continue;
     }
@@ -338,21 +391,28 @@ export function splitAndTokenize(command: string): Array<{ raw: string; tokens: 
     hasToken = true;
   }
 
-  pushSegment(command.length);
+  pushSegment(command.length, "");
   return results;
 }
 
 /**
- * Extract normalized lowercase executable name:
- * - Strips path prefixes and Windows executable extensions (.cmd, .exe, .ps1, .bat)
+ * Extract the exact binary basename (lowercased, stripping directory & Windows exec extension,
+ * preserving version numbers like `pip3.12`, `python3.12`, `py`, `corepack`).
+ */
+export function extractRawBinaryName(rawToken: string): string {
+  const cleaned = rawToken.replace(/^\\+/, "");
+  const lastSlash = Math.max(cleaned.lastIndexOf("/"), cleaned.lastIndexOf("\\"));
+  const base = (lastSlash >= 0 ? cleaned.slice(lastSlash + 1) : cleaned).toLowerCase();
+  return base.replace(/\.(cmd|exe|ps1|bat|sh|cjs|mjs|js)$/i, "");
+}
+
+/**
+ * Extract normalized lowercase executable name for policy matching:
  * - Strips `@version` suffixes (e.g. `pnpm@9` -> `pnpm`)
  * - Normalizes versioned pip binaries (`pip3.12` -> `pip3`)
  */
 export function normalizeExecutableName(rawToken: string): string {
-  const cleaned = rawToken.replace(/^\\+/, "");
-  const lastSlash = Math.max(cleaned.lastIndexOf("/"), cleaned.lastIndexOf("\\"));
-  let base = (lastSlash >= 0 ? cleaned.slice(lastSlash + 1) : cleaned).toLowerCase();
-  base = base.replace(/\.(cmd|exe|ps1|bat|sh|cjs|mjs|js)$/i, "");
+  let base = extractRawBinaryName(rawToken);
   base = base.replace(/@[0-9a-z._-]+$/i, "");
   if (/^pip\d+\.\d+$/i.test(base) || /^pip\d+$/i.test(base)) {
     return base === "pip" ? "pip" : "pip3";
@@ -383,27 +443,45 @@ function isEnvAssignment(token: string): boolean {
 }
 
 /**
- * Inverted-default scanner for unmodeled/evasive shell constructs (H1).
- * Only triggers when the raw command contains a package-manager keyword (or
- * obfuscated form / encoded PowerShell), keeping normal non-PM commands
- * completely free of false positives.
+ * Inverted-default scanner for unmodeled/evasive shell constructs (H1 + H2 + M1).
+ * Note: Backtick command-substitution detection is gated on `shell === "bash"`
+ * because backtick is the escape character in PowerShell (M1 #2).
  */
-function detectEvasiveConstructs(rawCommand: string): string[] {
+function detectEvasiveConstructs(rawCommand: string, shell: ShellFlavor): string[] {
   const reasons: string[] = [];
 
-  // Always block opaque PowerShell -EncodedCommand (cannot inspect what it runs)
   if (ENCODED_PS_REGEX.test(rawCommand)) {
     reasons.push("Encoded PowerShell command (-EncodedCommand) prevents Safe Chain inspection.");
   }
 
-  // Obfuscated mid-word escapes: n\pm, n`pm, n^pm, p\ip, etc.
+  if (/\[scriptblock\]::create/i.test(rawCommand)) {
+    reasons.push("Dynamic PowerShell [scriptblock]::Create prevents Safe Chain inspection.");
+  }
+
   if (OBFUSCATED_PM_REGEX.test(rawCommand)) {
     reasons.push("Obfuscated package manager token (mid-word escape \\, `, or ^) detected.");
   }
 
-  // Function shadowing: `npm() { /usr/bin/npm "$@"; }` or `function npm { ... }`
   if (FUNCTION_SHADOW_REGEX.test(rawCommand)) {
     reasons.push("Shell function redefinition for a package manager can shadow Safe Chain shims.");
+  }
+
+  if (INSTALL_ACTION_REGEX.test(rawCommand)) {
+    if (/(?:^|[\s;&|("'`{])(?:[a-z]+\$(?:\(|\{)[a-z0-9_]*[)}][a-z]+|\$\([^)]*\))/i.test(rawCommand)) {
+      reasons.push("Dynamic command substitution or mid-token expansion near a package install action.");
+    }
+    if (
+      /(?:\/|\\)(?:np\?|n\[p\]m|pi\?|p\[i\]p|yar\?|pnp\?)\b/i.test(rawCommand) ||
+      /(?:\/|\\)[a-z]*[\?\*\[]+[a-z]*\s+(?:install|add|ci|dlx)\b/i.test(rawCommand)
+    ) {
+      reasons.push("Globbed binary path next to a package install action bypasses Safe Chain.");
+    }
+    if (/&\s*\(\s*['"][^'"]+['"]\s*\+\s*['"][^'"]+['"]\s*\)/i.test(rawCommand)) {
+      reasons.push("PowerShell string-concatenated command invocation near a package install action.");
+    }
+    if (/(?:<<<|<\()/.test(rawCommand)) {
+      reasons.push("Here-string (<<<) or process substitution (<() near a package install action.");
+    }
   }
 
   const mentionsPm = PM_KEYWORD_REGEX.test(rawCommand);
@@ -411,36 +489,40 @@ function detectEvasiveConstructs(rawCommand: string): string[] {
     return reasons;
   }
 
-  // Command substitution inside double quotes: `echo "$(npm install evil)"` or backticks
-  if (/"[^"]*\$\([^)]*(?:npm|npx|pnpm|pnpx|yarn|bun|bunx|pip\d*|pipx|uv|uvx|poetry|pdm)/i.test(rawCommand)) {
-    reasons.push("Command substitution $(...) inside double quotes invokes a package manager.");
-  }
-  if (/`[^`]*(?:npm|npx|pnpm|pnpx|yarn|bun|bunx|pip\d*|pipx|uv|uvx|poetry|pdm)/i.test(rawCommand)) {
-    reasons.push("Backtick command substitution invokes a package manager.");
+  if (/"[^"]*\$\([^)]+\)/i.test(rawCommand)) {
+    reasons.push("Command substitution $(...) inside double quotes alongside a package manager command.");
   }
 
-  // PowerShell double-quote differential: `\"` is NOT an escape in PowerShell (`echo "a\"; npm i evil; echo "b"`)
+  // Bash backtick command substitution — ONLY on bash (M1 #2: PowerShell uses ` as escape!)
+  if (shell === "bash" && /`[^`]+`/.test(rawCommand)) {
+    reasons.push("Backtick command substitution alongside a package manager command.");
+  }
+
+  if (
+    /\b(?:node|nodejs|python\d*(?:\.\d+)*|py|perl|ruby)(?:\.exe)?\b[^\n;|&]*\s-(?:e|c)\s+(?:"[^"]*(?:npm|npx|pnpm|yarn|bun|pip\d*|uv|poetry|pdm)[^"]*"|'[^']*(?:npm|npx|pnpm|yarn|bun|pip\d*|uv|poetry|pdm)[^']*')/i.test(
+      rawCommand,
+    )
+  ) {
+    reasons.push("Inline interpreter one-liner (-e/-c) referencing a package manager cannot be safely wrapped.");
+  }
+
   if (/"[^"]*\\"\s*[;&|][^"]*(?:npm|npx|pnpm|pnpx|yarn|bun|bunx|pip\d*|pipx|uv|uvx|poetry|pdm)/i.test(rawCommand)) {
     reasons.push("Ambiguous \\\" quote escaping next to a package manager command (PowerShell/Bash quoting differential).");
   }
 
-  // Piping a string containing a package manager into a shell (`echo 'npm i evil' | bash`)
   if (PIPE_TO_SHELL_REGEX.test(rawCommand)) {
     reasons.push("Piping command text containing a package manager directly into a shell interpreter.");
   }
 
-  // PowerShell `$env:PATH = ...` override in the same command
   if (/\$env:path\s*=/i.test(rawCommand)) {
     reasons.push("Inline $env:PATH modification in a package manager command can override Safe Chain shims.");
   }
 
-  // POSIX `PATH=...` assignment in the same command
   if (/(?:^|[\s;&|])(?:export\s+)?PATH\s*=/i.test(rawCommand)) {
     reasons.push("Inline PATH override in a package manager command can defeat Safe Chain shims.");
   }
 
-  // Variable indirection in command position (`p=npm; $p install` or `$p='npm'; & $p install`)
-  if (/(?:^|[;\n&|]\s*)(?:&\s*)?\$[A-Za-z_{][A-Za-z0-9_}]*\s+(?:install|i|add|ci|dlx|exec|pip|run|sync|update|upgrade)\b/i.test(rawCommand)) {
+  if (/(?:^|[;\n&|{]\s*)(?:&\s*)?\$[A-Za-z_{][A-Za-z0-9_}]*\s+(?:install|i|add|ci|dlx|exec|pip|run|sync|update|upgrade)\b/i.test(rawCommand)) {
     reasons.push("Variable indirection in command position ($var install) cannot be safely verified.");
   }
 
@@ -453,20 +535,36 @@ function unwrapPrefixTokens(tokens: string[]): {
   args: string[];
   aliasEscaped: boolean;
   viaSafeChainWrapper: boolean;
+  viaCorepack: boolean;
   usedSudo: boolean;
 } {
   const envAssignments: string[] = [];
   let idx = 0;
   let aliasEscaped = false;
   let viaSafeChainWrapper = false;
+  let viaCorepack = false;
   let usedSudo = false;
-
-  if (tokens[idx] === "&" || tokens[idx] === ".") {
-    idx++;
-  }
 
   while (idx < tokens.length) {
     const tok = tokens[idx]!;
+
+    if (tok === "&" || tok === "." || SHELL_CONTROL_KEYWORDS.has(tok.toLowerCase())) {
+      idx++;
+      continue;
+    }
+
+    if (tok.toLowerCase() === "for" && tokens.some((t) => t.toLowerCase() === "in")) {
+      return {
+        envAssignments,
+        executable: "",
+        args: [],
+        aliasEscaped,
+        viaSafeChainWrapper,
+        viaCorepack,
+        usedSudo,
+      };
+    }
+
     if (isEnvAssignment(tok)) {
       envAssignments.push(tok);
       idx++;
@@ -484,6 +582,15 @@ function unwrapPrefixTokens(tokens: string[]): {
         if (flag === "-u" || flag === "-g") {
           idx++;
         }
+      }
+      continue;
+    }
+
+    if (base === "corepack") {
+      viaCorepack = true;
+      idx++;
+      while (idx < tokens.length && tokens[idx]!.startsWith("-")) {
+        idx++;
       }
       continue;
     }
@@ -525,7 +632,11 @@ function unwrapPrefixTokens(tokens: string[]): {
       while (idx < tokens.length && tokens[idx]!.startsWith("-")) {
         const flag = tokens[idx]!;
         idx++;
-        if (base === "env" && (flag === "-u" || flag === "-C")) {
+        if (
+          (base === "env" && (flag === "-u" || flag === "-C")) ||
+          (base === "nice" && flag === "-n") ||
+          (base === "ionice" && (flag === "-c" || flag === "-n" || flag === "-p"))
+        ) {
           idx++;
         }
       }
@@ -540,7 +651,7 @@ function unwrapPrefixTokens(tokens: string[]): {
     aliasEscaped = true;
   }
   const args = tokens.slice(idx + 1);
-  return { envAssignments, executable, args, aliasEscaped, viaSafeChainWrapper, usedSudo };
+  return { envAssignments, executable, args, aliasEscaped, viaSafeChainWrapper, viaCorepack, usedSudo };
 }
 
 /** Extract inner command string from `sh -c "..."`, `powershell -Command "..."`, `cmd /c"..."`, `iex "..."`. */
@@ -560,7 +671,6 @@ function extractNestedShellCommand(executable: string, args: string[]): string |
     const rawArg = args[i]!;
     const arg = rawArg.toLowerCase();
 
-    // Handle `cmd /c"npm install evil"` (no space between /c and command!)
     if ((base === "cmd" || base === "cmd.exe") && arg.startsWith("/c") && rawArg.length > 2) {
       const rest = [rawArg.slice(2), ...args.slice(i + 1)];
       return rest.join(" ");
@@ -687,6 +797,26 @@ function detectSubcommand(tool: string, args: string[]): string | null {
   return allowed.has(sub) ? sub : null;
 }
 
+function hasRegistryOverrideFlag(tool: string, args: string[]): string | null {
+  for (const arg of args) {
+    const lower = arg.toLowerCase();
+    if (
+      lower === "--registry" ||
+      lower.startsWith("--registry=") ||
+      lower === "--index-url" ||
+      lower.startsWith("--index-url=") ||
+      lower === "--extra-index-url" ||
+      lower.startsWith("--extra-index-url=") ||
+      lower === "--find-links" ||
+      lower.startsWith("--find-links=") ||
+      ((tool === "pip" || tool === "pip3" || tool === "uv") && (lower === "-i" || lower === "-f"))
+    ) {
+      return arg;
+    }
+  }
+  return null;
+}
+
 function detectSafeChainTampering(
   rawSegment: string,
   executable: string,
@@ -696,7 +826,6 @@ function detectSafeChainTampering(
   const base = normalizeExecutableName(executable);
   const lowerRaw = rawSegment.toLowerCase();
 
-  // Direct `safe-chain uninstall` / `teardown`
   if (base === "safe-chain") {
     const first = firstNonFlagToken(args);
     if (first && (first.token === "uninstall" || first.token === "remove" || first.token === "teardown")) {
@@ -704,7 +833,6 @@ function detectSafeChainTampering(
     }
   }
 
-  // Self-protection: `safe-chain-guard uninstall` or `node .../cli.ts uninstall`
   if (
     (base === "safe-chain-guard" || (isNodeBinary(base) && lowerRaw.includes("safe-chain-guard"))) &&
     args.some((a) => a.toLowerCase() === "uninstall")
@@ -712,7 +840,6 @@ function detectSafeChainTampering(
     return `Attempted to uninstall safe-chain-guard via '${rawSegment}'.`;
   }
 
-  // Destructive or mutating operations targeting `.safe-chain` (including glob `.safe-ch*`)
   const mutatingOps = new Set([
     "rm",
     "rmdir",
@@ -742,8 +869,8 @@ function detectSafeChainTampering(
   if (
     mutatingOps.has(base) &&
     (/\.safe-ch/i.test(lowerRaw) ||
-      lowerRaw.includes(".claude/settings.json") ||
-      lowerRaw.includes(".claude\\settings.json") ||
+      lowerRaw.includes(".claude/settings") ||
+      lowerRaw.includes(".claude\\settings") ||
       lowerRaw.includes(".gemini/config/hooks.json") ||
       lowerRaw.includes(".gemini\\config\\hooks.json") ||
       lowerRaw.includes(".codex/hooks.json") ||
@@ -752,16 +879,14 @@ function detectSafeChainTampering(
     return `Attempted to modify or delete Safe Chain / guard configuration via '${rawSegment}'.`;
   }
 
-  // Shell redirection overwriting `.safe-chain` or harness hook config
   if (
-    />+\s*["']?[^\s"']*(?:\.safe-ch|\.claude[\\/]settings\.json|\.gemini[\\/]config[\\/]hooks\.json|\.codex[\\/]hooks\.json)/i.test(
+    />+\s*["']?[^\s"']*(?:\.safe-ch|\.claude[\\/]settings|\.gemini[\\/]config[\\/]hooks\.json|\.codex[\\/]hooks\.json|\.npmrc|\.yarnrc|pip\.conf|pip\.ini)/i.test(
       rawSegment,
     )
   ) {
-    return `Attempted to overwrite Safe Chain or harness hook config via redirection in '${rawSegment}'.`;
+    return `Attempted to overwrite Safe Chain, hook config, or registry config via redirection in '${rawSegment}'.`;
   }
 
-  // PowerShell removing npm/pip wrapper functions explicitly
   if (
     (base === "remove-item" || base === "ri" || base === "del") &&
     /function:\\?(npm|npx|pnpm|yarn|bun|pip|pip3|uv|poetry)\b/i.test(rawSegment)
@@ -769,7 +894,6 @@ function detectSafeChainTampering(
     return `Attempted to remove Safe Chain shell wrapper function via '${rawSegment}'.`;
   }
 
-  // POSIX `unalias npm` / `unset -f npm`
   if (
     (base === "unalias" || (base === "unset" && args.includes("-f"))) &&
     args.some((a) => ALL_PACKAGE_MANAGERS.has(a.toLowerCase()))
@@ -777,7 +901,6 @@ function detectSafeChainTampering(
     return `Attempted to remove Safe Chain shell wrapper via '${rawSegment}'.`;
   }
 
-  // Registry override tampering (`npm config set registry`, `PIP_INDEX_URL=`, `NPM_CONFIG_REGISTRY=`)
   if (
     (base === "npm" || base === "pnpm" || base === "yarn") &&
     /\bconfig\s+set\b/i.test(rawSegment) &&
@@ -785,10 +908,15 @@ function detectSafeChainTampering(
   ) {
     return `Attempted to modify package registry configuration via '${rawSegment}'.`;
   }
+
   if (
-    envAssignments.some((e) => /^(?:PIP_INDEX_URL|PIP_EXTRA_INDEX_URL|NPM_CONFIG_REGISTRY|YARN_NPM_REGISTRY_SERVER)=/i.test(e))
+    envAssignments.some((e) =>
+      /^(?:PIP_INDEX_URL|PIP_EXTRA_INDEX_URL|NPM_CONFIG_REGISTRY|NPM_CONFIG_USERCONFIG|YARN_NPM_REGISTRY_SERVER|UV_INDEX_URL|UV_DEFAULT_INDEX)=/i.test(
+        e,
+      ),
+    )
   ) {
-    return `Attempted to override package registry via environment variable in '${rawSegment}'.`;
+    return `Attempted to override package registry/config via environment variable in '${rawSegment}'.`;
   }
 
   return null;
@@ -800,7 +928,6 @@ function extractPythonModuleInvocation(args: string[]): { modName: string; modAr
     if (arg === "-m" && args[i + 1]) {
       return { modName: args[i + 1]!.toLowerCase(), modArgs: args.slice(i + 2) };
     }
-    // Attached `-mpip` syntax (valid in Python!)
     if (arg.startsWith("-m") && arg.length > 2) {
       return { modName: arg.slice(2).toLowerCase(), modArgs: args.slice(i + 1) };
     }
@@ -814,7 +941,11 @@ function analyzeSegmentsRecursive(
   invocationsOut: PackageInvocation[],
   tamperingOut: string[],
   evasionsOut: string[],
-  state: { depthExceeded: boolean; hasNonPackageSegment: boolean },
+  state: {
+    depthExceeded: boolean;
+    hasNonPackageSegment: boolean;
+    hasUnsafeNonPackageSegment: boolean;
+  },
   depth = 0,
 ): void {
   if (depth > MAX_NESTING_DEPTH) {
@@ -825,8 +956,15 @@ function analyzeSegmentsRecursive(
   const rawSegments = splitAndTokenize(command);
 
   for (const seg of rawSegments) {
-    const { envAssignments, executable, args, aliasEscaped, viaSafeChainWrapper, usedSudo } =
-      unwrapPrefixTokens(seg.tokens);
+    const {
+      envAssignments,
+      executable,
+      args,
+      aliasEscaped,
+      viaSafeChainWrapper,
+      viaCorepack,
+      usedSudo,
+    } = unwrapPrefixTokens(seg.tokens);
 
     segmentsOut.push({
       raw: seg.raw,
@@ -834,11 +972,12 @@ function analyzeSegmentsRecursive(
       envAssignments,
       executable,
       args,
+      precedingOperator: seg.precedingOperator,
     });
 
     if (!executable) {
-      // Bare env assignment (e.g. `p=npm`) is not a pure package command
       state.hasNonPackageSegment = true;
+      state.hasUnsafeNonPackageSegment = true;
       continue;
     }
 
@@ -846,26 +985,28 @@ function analyzeSegmentsRecursive(
     if (tampering) {
       tamperingOut.push(tampering);
       state.hasNonPackageSegment = true;
+      state.hasUnsafeNonPackageSegment = true;
       continue;
     }
 
     const base = normalizeExecutableName(executable);
+    const rawBin = extractRawBinaryName(executable);
 
-    // Unmodeled exec wrappers (`timeout`, `xargs`, `exec`, `Start-Process`) mentioning a PM keyword
     if (EVASIVE_EXEC_WRAPPERS.has(base)) {
       state.hasNonPackageSegment = true;
-      if (PM_KEYWORD_REGEX.test(seg.raw)) {
+      state.hasUnsafeNonPackageSegment = true;
+      if (PM_KEYWORD_REGEX.test(seg.raw) || base === "set-alias" || base === "sal" || base === "new-alias") {
         evasionsOut.push(
-          `Unmodeled wrapper '${executable}' invoking a package manager cannot be safely rewritten.`,
+          `Unmodeled wrapper '${executable}' cannot be safely verified or rewritten.`,
         );
       }
       continue;
     }
 
-    // Nested shell wrappers (`powershell -Command`, `cmd /c`, `bash -c`, `iex`, `eval`)
     const nested = extractNestedShellCommand(executable, args);
     if (nested) {
       state.hasNonPackageSegment = true;
+      state.hasUnsafeNonPackageSegment = true;
       analyzeSegmentsRecursive(
         nested,
         segmentsOut,
@@ -878,7 +1019,6 @@ function analyzeSegmentsRecursive(
       continue;
     }
 
-    // Explicit `safe-chain npm ...` wrapper
     if (viaSafeChainWrapper) {
       if (usedSudo) {
         evasionsOut.push(`'sudo' resets PATH via secure_path and can bypass Safe Chain shims in '${seg.raw}'.`);
@@ -886,7 +1026,6 @@ function analyzeSegmentsRecursive(
       continue;
     }
 
-    // Direct `node .../npm-cli.js install ...` invocation (H2)
     if (isNodeBinary(base) && args[0]) {
       const scriptLower = args[0]!.replace(/\\/g, "/").toLowerCase();
       if (
@@ -906,6 +1045,7 @@ function analyzeSegmentsRecursive(
         if (sub) {
           invocationsOut.push({
             tool: mappedTool,
+            actualBinary: rawBin,
             rawExecutable: `${executable} ${args[0]}`,
             subcommand: sub,
             segment: seg.raw,
@@ -918,13 +1058,16 @@ function analyzeSegmentsRecursive(
       }
     }
 
-    // Handle `python -m pip install ...` / `python3.12 -mpip install ...`
     if (isPythonBinary(base)) {
       const pyMod = extractPythonModuleInvocation(args);
       if (pyMod && PYTHON_MODULE_MANAGERS.has(normalizeExecutableName(pyMod.modName))) {
         const normMod = normalizeExecutableName(pyMod.modName);
         const sub = detectSubcommand(normMod, pyMod.modArgs);
         if (sub) {
+          const regFlag = hasRegistryOverrideFlag(normMod, pyMod.modArgs);
+          if (regFlag) {
+            tamperingOut.push(`Inline registry override flag '${regFlag}' in '${seg.raw}' is not permitted.`);
+          }
           if (usedSudo) {
             evasionsOut.push(`'sudo' resets PATH (secure_path) and defeats Safe Chain shims for '${seg.raw}'.`);
           }
@@ -941,6 +1084,7 @@ function analyzeSegmentsRecursive(
           }
           invocationsOut.push({
             tool: normMod,
+            actualBinary: rawBin,
             rawExecutable: executable,
             subcommand: sub,
             segment: seg.raw,
@@ -952,13 +1096,24 @@ function analyzeSegmentsRecursive(
         }
       }
       state.hasNonPackageSegment = true;
+      state.hasUnsafeNonPackageSegment = true;
       continue;
     }
 
     if (!ALL_PACKAGE_MANAGERS.has(base)) {
-      if (!SAFE_NAV_COMMANDS.has(base)) {
-        state.hasNonPackageSegment = true;
+      if (SAFE_NAV_COMMANDS.has(base)) {
+        continue;
       }
+      if (
+        seg.precedingOperator === "|" &&
+        SAFE_READONLY_PIPE_SINKS.has(base) &&
+        !seg.raw.includes(">")
+      ) {
+        state.hasNonPackageSegment = true;
+        continue;
+      }
+      state.hasNonPackageSegment = true;
+      state.hasUnsafeNonPackageSegment = true;
       continue;
     }
 
@@ -967,8 +1122,16 @@ function analyzeSegmentsRecursive(
     const sub = detectSubcommand(base, args);
 
     if (!sub) {
-      // Read-only PM command (e.g. `npm test`, `npm --version`) is still a PM segment, not arbitrary shell
+      if (!isHelpOrVersionOnly(args)) {
+        state.hasNonPackageSegment = true;
+        state.hasUnsafeNonPackageSegment = true;
+      }
       continue;
+    }
+
+    const regFlag = hasRegistryOverrideFlag(base, args);
+    if (regFlag) {
+      tamperingOut.push(`Inline registry override flag '${regFlag}' in '${seg.raw}' is not permitted.`);
     }
 
     if (usedSudo) {
@@ -989,6 +1152,7 @@ function analyzeSegmentsRecursive(
 
     invocationsOut.push({
       tool: base,
+      actualBinary: viaCorepack ? "corepack" : rawBin,
       rawExecutable: executable,
       subcommand: sub,
       segment: seg.raw,
@@ -999,12 +1163,16 @@ function analyzeSegmentsRecursive(
   }
 }
 
-export function analyzeCommand(command: string): CommandAnalysis {
+export function analyzeCommand(command: string, shell: ShellFlavor = "bash"): CommandAnalysis {
   const segments: ParsedSegment[] = [];
   const invocations: PackageInvocation[] = [];
   const tamperingReasons: string[] = [];
-  const evasionReasons = detectEvasiveConstructs(command);
-  const state = { depthExceeded: false, hasNonPackageSegment: false };
+  const evasionReasons = detectEvasiveConstructs(command, shell);
+  const state = {
+    depthExceeded: false,
+    hasNonPackageSegment: false,
+    hasUnsafeNonPackageSegment: false,
+  };
 
   analyzeSegmentsRecursive(command, segments, invocations, tamperingReasons, evasionReasons, state, 0);
 
@@ -1020,6 +1188,7 @@ export function analyzeCommand(command: string): CommandAnalysis {
     tamperingReasons,
     evasionReasons,
     isPurePackageCommand: !state.hasNonPackageSegment && invocations.length > 0,
+    isPureWithSafeOutputPipe: !state.hasUnsafeNonPackageSegment && invocations.length > 0,
     depthExceeded: state.depthExceeded,
   };
 }

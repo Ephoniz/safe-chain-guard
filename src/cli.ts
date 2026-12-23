@@ -14,7 +14,6 @@ import {
   detectSafeChainInstall,
   evaluateCommand,
   evaluateFileWrite,
-  isCurrentPathProtected,
 } from "./policy.ts";
 import type { EnforcementMode, HarnessKind, ShellFlavor } from "./types.ts";
 
@@ -87,7 +86,7 @@ Usage:
       Dry-run policy evaluation on a shell command and print the decision.
 
   safe-chain-guard doctor [--json]
-      Check Safe Chain binary, shims, shim integrity, non-interactive PATH, and live installed hooks.
+      Check Safe Chain binary, shims, POSIX Git Bash shims, non-interactive PATH, and live hooks.
 
   safe-chain-guard install (--antigravity | --claude | --codex | --all) [--mode hybrid|strict] [--dry-run]
       Idempotently install PreToolUse shell + file-protection hooks into selected agent harness configs.
@@ -107,7 +106,6 @@ async function runHookCommand(args: string[]): Promise<void> {
   try {
     const rawStdin = (await readStdin()).trim();
     if (!rawStdin) {
-      // Nothing to evaluate; emit empty stdout (no-op)
       return;
     }
 
@@ -115,7 +113,6 @@ async function runHookCommand(args: string[]): Promise<void> {
     try {
       payload = JSON.parse(rawStdin);
     } catch {
-      // C3 Fail-closed: if malformed input mentions a package manager or safe-chain, deny!
       if (PM_MENTION_REGEX.test(rawStdin)) {
         const deny = formatDenyOutput(
           fallbackHarness,
@@ -128,11 +125,12 @@ async function runHookCommand(args: string[]): Promise<void> {
 
     const parsed = parseHookInput(payload, forcedHarness);
 
-    // File-write / edit self-protection (C3)
-    if (parsed.command === null && parsed.filePaths.length > 0) {
+    // File-write / edit self-protection (H1 + C3)
+    if (parsed.commands.length === 0 && parsed.filePaths.length > 0) {
       const fileDecision = evaluateFileWrite(parsed.filePaths, {
         guardRootDir,
         homeDir: os.homedir(),
+        cwd: parsed.cwd,
       });
       const out = formatHookOutput(parsed, fileDecision);
       if (out !== null) {
@@ -141,24 +139,40 @@ async function runHookCommand(args: string[]): Promise<void> {
       return;
     }
 
-    if (!parsed.command) {
+    if (parsed.commands.length === 0) {
       return;
     }
 
     const shell = forcedShell ?? inferShellFlavor(parsed.harness, process.platform);
     const info = detectSafeChainInstall(os.homedir(), process.platform);
 
-    // M1: In strict mode (and hybrid idempotency), inspect actual PATH ordering!
-    const pathAlreadyProtected =
-      mode === "strict"
-        ? isCurrentPathProtected(info, ["npm", "pip", "pnpm", "yarn", "uv"], process.env.PATH ?? "", process.platform)
-        : false;
+    // Batch shell tools (e.g. mcp_agy-fast_fast_run_checks with commands[]) cannot safely rewrite
+    // a single CommandLine field, so deny any batch containing a command that isn't cleanly allowed!
+    if (parsed.commands.length > 1 || (parsed.rawArgs && Array.isArray(parsed.rawArgs.commands))) {
+      for (const cmd of parsed.commands) {
+        const decision = evaluateCommand(cmd, {
+          mode,
+          shell,
+          safeChainInfo: info,
+          guardRootDir,
+        });
+        if (decision.action !== "allow") {
+          const reason =
+            decision.action === "deny"
+              ? (decision.reason ?? "[safe-chain-guard] Blocked command inside batch shell tool.")
+              : `[safe-chain-guard] Blocked package install inside batch shell tool ('${cmd}'): run package installs via run_command so safe-chain-guard can wrap PATH safely.`;
+          const out = formatDenyOutput(parsed.harness, reason);
+          process.stdout.write(`${JSON.stringify(out)}\n`);
+          return;
+        }
+      }
+      return;
+    }
 
-    const decision = evaluateCommand(parsed.command, {
+    const decision = evaluateCommand(parsed.commands[0]!, {
       mode,
       shell,
       safeChainInfo: info,
-      pathAlreadyProtected,
       guardRootDir,
     });
     const output = formatHookOutput(parsed, decision);
@@ -166,7 +180,6 @@ async function runHookCommand(args: string[]): Promise<void> {
       process.stdout.write(`${JSON.stringify(output)}\n`);
     }
   } catch (err) {
-    // C3 Fail-closed: never silently allow on unexpected internal error!
     const msg = err instanceof Error ? err.message : String(err);
     const deny = formatDenyOutput(
       fallbackHarness,
@@ -202,16 +215,10 @@ function runCheckCommand(args: string[]): void {
   }
 
   const info = detectSafeChainInstall(os.homedir(), process.platform);
-  const pathAlreadyProtected =
-    mode === "strict"
-      ? isCurrentPathProtected(info, ["npm", "pip", "pnpm", "yarn", "uv"], process.env.PATH ?? "", process.platform)
-      : false;
-
   const decision = evaluateCommand(command, {
     mode,
     shell,
     safeChainInfo: info,
-    pathAlreadyProtected,
   });
   console.log(
     JSON.stringify(
@@ -223,6 +230,7 @@ function runCheckCommand(args: string[]): void {
         reason: decision.reason ?? null,
         rewrittenCommand: decision.rewrittenCommand ?? null,
         isPurePackageCommand: decision.analysis?.isPurePackageCommand ?? false,
+        isPureWithSafeOutputPipe: decision.analysis?.isPureWithSafeOutputPipe ?? false,
         invocations: decision.analysis?.invocations ?? [],
         tamperingReasons: decision.analysis?.tamperingReasons ?? [],
         evasionReasons: decision.analysis?.evasionReasons ?? [],

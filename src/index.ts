@@ -1,10 +1,17 @@
-export { analyzeCommand, normalizeExecutableName, splitAndTokenize } from "./parser.ts";
+export {
+  analyzeCommand,
+  extractRawBinaryName,
+  normalizeExecutableName,
+  splitAndTokenize,
+} from "./parser.ts";
 export {
   buildSafeChainPrefix,
   detectSafeChainInstall,
+  ensurePosixShims,
   evaluateCommand,
   evaluateFileWrite,
   isCurrentPathProtected,
+  normalizeTargetFilePath,
   prependSafeChainPath,
   stripExactSafeChainPrefix,
   toPosixPath,
@@ -16,5 +23,5 @@ export {
   parseHookInput,
 } from "./harnesses.ts";
 export { runDoctor, formatDoctorReport } from "./doctor.ts";
-export { getConfigPath, installHooks, uninstallHooks } from "./installer.ts";
+export { getConfigPath, installHooks, quotePathArg, uninstallHooks } from "./installer.ts";
 export type * from "./types.ts";
