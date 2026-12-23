@@ -8,8 +8,10 @@ const READY_WIN_INFO: SafeChainInstallInfo = {
   hasShims: true,
   binDir: "C:\\Users\\Dwight\\.safe-chain\\bin",
   shimsDir: "C:\\Users\\Dwight\\.safe-chain\\shims",
+  posixShimsDir: "C:\\Users\\Dwight\\.safe-chain\\posix-shims",
+  hasPosixShims: true,
   binaryPath: "C:\\Users\\Dwight\\.safe-chain\\bin\\safe-chain.exe",
-  availableShims: ["npm", "npx", "pip", "pnpm", "uv", "yarn"],
+  availableShims: ["npm", "npx", "pip", "pip3", "pnpm", "python", "python3", "uv", "yarn"],
 };
 
 const READY_POSIX_INFO: SafeChainInstallInfo = {
@@ -17,8 +19,10 @@ const READY_POSIX_INFO: SafeChainInstallInfo = {
   hasShims: true,
   binDir: "/home/dwight/.safe-chain/bin",
   shimsDir: "/home/dwight/.safe-chain/shims",
+  posixShimsDir: "/home/dwight/.safe-chain/posix-shims",
+  hasPosixShims: false,
   binaryPath: "/home/dwight/.safe-chain/bin/safe-chain",
-  availableShims: ["npm", "npx", "pip", "pnpm", "uv", "yarn"],
+  availableShims: ["npm", "npx", "pip", "pip3", "pnpm", "python", "python3", "uv", "yarn"],
 };
 
 test("toPosixPath converts Windows drive paths for Git Bash", () => {
@@ -44,7 +48,7 @@ test("hybrid mode rewrites PowerShell installs to prepend BOTH shims and bin", (
   assert.ok(decision.rewrittenCommand.endsWith("npm install dunder-mifflin-ui"));
 });
 
-test("hybrid mode rewrites Bash installs using POSIX paths (including Git Bash on Windows)", () => {
+test("hybrid mode rewrites Bash installs using posix-shims on Windows Git Bash (B2)", () => {
   const decision = evaluateCommand("pip install wuphf-notify", {
     mode: "hybrid",
     platform: "win32",
@@ -55,7 +59,7 @@ test("hybrid mode rewrites Bash installs using POSIX paths (including Git Bash o
   assert.equal(decision.action, "rewrite");
   assert.equal(
     decision.rewrittenCommand,
-    `unset -f pip 2>/dev/null || true; export PATH='/c/Users/Dwight/.safe-chain/shims:/c/Users/Dwight/.safe-chain/bin':"$PATH" && pip install wuphf-notify`,
+    `unset -f pip 2>/dev/null || true; export PATH='/c/Users/Dwight/.safe-chain/posix-shims:/c/Users/Dwight/.safe-chain/bin':"$PATH" && pip install wuphf-notify`,
   );
 });
 

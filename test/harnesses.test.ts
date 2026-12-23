@@ -9,8 +9,10 @@ const WIN_INFO: SafeChainInstallInfo = {
   hasShims: true,
   binDir: "C:\\Users\\Dev\\.safe-chain\\bin",
   shimsDir: "C:\\Users\\Dev\\.safe-chain\\shims",
+  posixShimsDir: "C:\\Users\\Dev\\.safe-chain\\posix-shims",
+  hasPosixShims: true,
   binaryPath: "C:\\Users\\Dev\\.safe-chain\\bin\\safe-chain.exe",
-  availableShims: ["npm", "pip"],
+  availableShims: ["npm", "npx", "pip", "pip3", "python", "python3"],
 };
 
 test("Antigravity adapter parses CommandLine, emits ask+overwrite for pure install, deny on bypass, null on benign", () => {
