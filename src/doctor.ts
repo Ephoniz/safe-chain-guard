@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { getConfigPath } from "./installer.ts";
+import { CLAUDE_SHELL_TOOLS, getConfigPath, isGuardHookCommand } from "./installer.ts";
 import { detectSafeChainInstall, toPosixPath } from "./policy.ts";
 import type { DoctorCheckResult, DoctorReport, HarnessKind } from "./types.ts";
 
@@ -68,7 +68,7 @@ function extractInstalledHookCommand(harness: HarnessKind, homeDir: string): str
       if (!Array.isArray(g.hooks)) continue;
       for (const h of g.hooks) {
         const cmd = (h as Record<string, unknown>).command;
-        if (typeof cmd === "string" && cmd.includes("safe-chain-guard")) {
+        if (isGuardHookCommand(cmd)) {
           return cmd;
         }
       }
@@ -77,6 +77,25 @@ function extractInstalledHookCommand(harness: HarnessKind, homeDir: string): str
   } catch {
     return null;
   }
+}
+
+/** Shell tools of Claude Code that the installed matchers miss (e.g. PowerShell on v0.1.0 installs). */
+export function findUncoveredClaudeTools(homeDir: string): string[] {
+  let pre: unknown[] = [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(getConfigPath("claude", homeDir), "utf8")) as {
+      hooks?: { PreToolUse?: unknown[] };
+    };
+    pre = Array.isArray(parsed.hooks?.PreToolUse) ? parsed.hooks.PreToolUse : [];
+  } catch {
+    return [];
+  }
+  const covered = new Set<string>();
+  for (const group of pre as Array<{ matcher?: unknown; hooks?: Array<{ command?: unknown }> }>) {
+    if (!Array.isArray(group?.hooks) || !group.hooks.some((h) => isGuardHookCommand(h?.command))) continue;
+    for (const name of String(group.matcher ?? "").split("|")) covered.add(name.trim());
+  }
+  return covered.size === 0 ? [] : CLAUDE_SHELL_TOOLS.filter((tool) => !covered.has(tool));
 }
 
 function probeInstalledHook(harness: HarnessKind, commandLine: string): boolean {
@@ -335,6 +354,17 @@ export function runDoctor(
       status: "warn",
       summary: "No harness hooks installed yet",
       remediation: "Run 'safe-chain-guard install --antigravity --claude --codex' (or --dry-run first).",
+    });
+  }
+
+  const uncovered = findUncoveredClaudeTools(homeDir);
+  if (uncovered.length > 0) {
+    checks.push({
+      name: "Claude Code shell tool coverage",
+      status: "fail",
+      summary: `Hook does not run for: ${uncovered.join(", ")}`,
+      detail: "Package installs through these tools skip safe-chain-guard entirely.",
+      remediation: "Re-run 'safe-chain-guard install --claude' to update the hook matcher.",
     });
   }
 

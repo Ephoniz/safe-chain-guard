@@ -74,14 +74,28 @@ function buildHookCommand(
   return `${quotePathArg(nodeExecPath)} ${quotePathArg(cliPath)} hook --harness ${harness}${modeFlag}`;
 }
 
+/**
+ * Recognize our own hook command. The package name is not enough: a clone in a folder with
+ * another name has no "safe-chain-guard" in its path, which duplicated hooks on reinstall.
+ */
+export function isGuardHookCommand(command: unknown): command is string {
+  return (
+    typeof command === "string" &&
+    (command.includes(GUARD_MARKER) ||
+      /[\\/](?:dist|src)[\\/]cli\.[jt]s"? hook --harness (?:antigravity|claude|codex)\b/.test(command))
+  );
+}
+
+/** Claude Code tools that run shell commands. */
+export const CLAUDE_SHELL_TOOLS = ["Bash", "PowerShell", "Monitor"] as const;
+
 function isGuardHookGroup(entry: unknown): boolean {
   if (typeof entry !== "object" || entry === null) return false;
   const rec = entry as Record<string, unknown>;
   if (!Array.isArray(rec.hooks)) return false;
   return rec.hooks.some((h) => {
     if (typeof h !== "object" || h === null) return false;
-    const cmd = (h as Record<string, unknown>).command;
-    return typeof cmd === "string" && cmd.includes(GUARD_MARKER);
+    return isGuardHookCommand((h as Record<string, unknown>).command);
   });
 }
 
@@ -168,16 +182,20 @@ export function installHooks(options: InstallOptions): InstallActionResult[] {
     const existingPre = Array.isArray(hooksObj.PreToolUse) ? hooksObj.PreToolUse : [];
     const filtered = existingPre.filter((entry) => !isGuardHookGroup(entry));
 
+    const shellMatcher = harness === "claude" ? CLAUDE_SHELL_TOOLS.join("|") : "Bash";
+    // Claude Code runs the tool call anyway if a hook crashes or times out, unless told otherwise.
+    const failClosed = harness === "claude" ? { onFailure: "block" } : {};
     const fileMatcher = harness === "claude" ? "Write|Edit|MultiEdit|NotebookEdit" : "apply_patch";
 
     filtered.push(
       {
-        matcher: "Bash",
+        matcher: shellMatcher,
         hooks: [
           {
             type: "command",
             command,
             timeout: 10,
+            ...failClosed,
           },
         ],
       },
@@ -188,6 +206,7 @@ export function installHooks(options: InstallOptions): InstallActionResult[] {
             type: "command",
             command,
             timeout: 10,
+            ...failClosed,
           },
         ],
       },

@@ -24,7 +24,7 @@ jobs:
           node-version: ${{ matrix.node }}
 
       - name: Install devDependencies (TypeScript)
-        run: npm install
+        run: npm ci
 
       - name: Typecheck & build dist/
         run: npm run typecheck && npm run build
@@ -35,3 +35,7 @@ jobs:
       - name: Run unit, integration & adversarial test suite
         if: matrix.node != '20'
         run: npm test
+
+      - name: Fuzz the parser against real bash and dash
+        if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
+        run: npm run fuzz

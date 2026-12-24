@@ -260,10 +260,21 @@ const PIPE_TO_SHELL_REGEX =
  * (`&&`, `||`, `;`, `|`, `&`, newlines, subshell parens, `{`/`}`) and tokenizes
  * each segment while tracking the operator that preceded it.
  */
-export function splitAndTokenize(
-  command: string,
-): Array<{ raw: string; tokens: string[]; precedingOperator: string }> {
-  const results: Array<{ raw: string; tokens: string[]; precedingOperator: string }> = [];
+export interface TokenizedSegment {
+  raw: string;
+  tokens: string[];
+  precedingOperator: string;
+  /** True when output is redirected to a real file (not `2>&1`, `/dev/null` or `$null`). */
+  writesToFile: boolean;
+}
+
+const NULL_DEVICES = new Set(["/dev/null", "$null"]);
+
+export function splitAndTokenize(command: string): TokenizedSegment[] {
+  const results: TokenizedSegment[] = [];
+  let writesToFile = false;
+  /** Set after a redirection operator: the next word is its target, not an argument. */
+  let pendingRedirect: { output: boolean; duplicatesFd: boolean } | null = null;
   let tokens: string[] = [];
   let current = "";
   let hasToken = false;
@@ -273,7 +284,15 @@ export function splitAndTokenize(
 
   const pushToken = (): void => {
     if (hasToken || current.length > 0) {
-      tokens.push(current);
+      if (pendingRedirect) {
+        const isFdCopy = pendingRedirect.duplicatesFd && /^(?:\d+-?|-)$/.test(current);
+        if (pendingRedirect.output && !isFdCopy && !NULL_DEVICES.has(current.toLowerCase())) {
+          writesToFile = true;
+        }
+        pendingRedirect = null;
+      } else {
+        tokens.push(current);
+      }
       current = "";
       hasToken = false;
     }
@@ -282,10 +301,12 @@ export function splitAndTokenize(
   const pushSegment = (endIndex: number, nextOperator: string): void => {
     pushToken();
     const raw = command.slice(segStart, endIndex).trim();
-    if (tokens.length > 0) {
-      results.push({ raw, tokens, precedingOperator });
+    if (tokens.length > 0 || writesToFile) {
+      results.push({ raw, tokens, precedingOperator, writesToFile });
     }
     tokens = [];
+    writesToFile = false;
+    pendingRedirect = null;
     precedingOperator = nextOperator;
   };
 
@@ -323,6 +344,30 @@ export function splitAndTokenize(
     if (ch === "'" || ch === '"') {
       quote = ch;
       hasToken = true;
+      continue;
+    }
+
+    // Redirections (`2>&1`, `> file`, `*>$null`, `< file`). Shells strip these before running the
+    // command, wherever they appear, so `>log npm install` still runs npm. Heredocs and process
+    // substitution are left alone, as are escaped operators (`\\>`).
+    const isRedirect =
+      (ch === ">" && next !== "(") || (ch === "<" && next !== "<" && next !== "(" && command[i - 1] !== "<");
+    if (isRedirect && !/[\\`^]/.test(command[i - 1] ?? "")) {
+      const isFdPrefix = /^(?:\d+|\*)$/.test(current) && /[\d*]/.test(command[i - 1] ?? "");
+      if (isFdPrefix) {
+        current = "";
+        hasToken = false;
+      } else {
+        pushToken();
+      }
+      let output = ch === ">";
+      if (command[i + 1] === ">" || (output && command[i + 1] === "|")) {
+        output = true;
+        i++;
+      }
+      const duplicatesFd = command[i + 1] === "&";
+      if (duplicatesFd) i++;
+      pendingRedirect = { output, duplicatesFd };
       continue;
     }
 
@@ -436,6 +481,17 @@ function isSafeChainOwnedPath(rawToken: string): boolean {
 function hasExplicitPathPrefix(rawToken: string): boolean {
   const cleaned = rawToken.replace(/^\\+/, "");
   return cleaned.includes("/") || cleaned.includes("\\") || /^[a-zA-Z]:/.test(cleaned);
+}
+
+/** Point the agent at a form that keeps the virtualenv AND goes through Safe Chain. */
+function venvHint(executable: string): string {
+  const match = /^(.+[\\/])(bin|scripts)[\\/](?:pip|python)[\d.]*(?:\.exe)?$/i.exec(executable);
+  if (!match) return "";
+  const activate =
+    match[2]!.toLowerCase() === "bin"
+      ? `source ${match[1]}bin/activate && `
+      : `${match[1]}Scripts\\Activate.ps1; `;
+  return ` For a virtualenv, activate it in the same command: '${activate}pip install <package>'.`;
 }
 
 function isEnvAssignment(token: string): boolean {
@@ -966,6 +1022,14 @@ function analyzeSegmentsRecursive(
       usedSudo,
     } = unwrapPrefixTokens(seg.tokens);
 
+    // A file redirect can overwrite anything the user can write, so it is never "pure".
+    if (seg.writesToFile) {
+      state.hasNonPackageSegment = true;
+    }
+    if (seg.tokens.length === 0) {
+      continue;
+    }
+
     segmentsOut.push({
       raw: seg.raw,
       tokens: seg.tokens,
@@ -1077,7 +1141,7 @@ function analyzeSegmentsRecursive(
           let bypassReason: string | undefined;
           if (explicitPath) {
             bypassKind = "absolute_binary_path";
-            bypassReason = `Direct Python binary path '${executable} -m ${normMod}' bypasses Safe Chain PATH shims.`;
+            bypassReason = `Direct Python binary path '${executable} -m ${normMod}' bypasses Safe Chain PATH shims.${venvHint(executable)}`;
           } else if (aliasEscaped) {
             bypassKind = "shell_alias_escape";
             bypassReason = `Shell alias escape on '${executable} -m ${normMod}' bypasses Safe Chain wrappers.`;
@@ -1107,7 +1171,7 @@ function analyzeSegmentsRecursive(
       if (
         seg.precedingOperator === "|" &&
         SAFE_READONLY_PIPE_SINKS.has(base) &&
-        !seg.raw.includes(">")
+        !seg.writesToFile
       ) {
         state.hasNonPackageSegment = true;
         continue;
@@ -1144,7 +1208,7 @@ function analyzeSegmentsRecursive(
 
     if (explicitPath || hasWindowsRawExt) {
       bypassKind = "absolute_binary_path";
-      bypassReason = `Direct package manager path/extension '${executable}' bypasses Safe Chain shims and shell wrappers.`;
+      bypassReason = `Direct package manager path/extension '${executable}' bypasses Safe Chain shims and shell wrappers.${venvHint(executable)}`;
     } else if (aliasEscaped) {
       bypassKind = "shell_alias_escape";
       bypassReason = `Shell alias escape ('${seg.raw}') explicitly bypasses Safe Chain wrappers.`;

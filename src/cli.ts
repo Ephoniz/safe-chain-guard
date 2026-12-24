@@ -143,7 +143,7 @@ async function runHookCommand(args: string[]): Promise<void> {
       return;
     }
 
-    const shell = forcedShell ?? inferShellFlavor(parsed.harness, process.platform);
+    const shell = forcedShell ?? inferShellFlavor(parsed.harness, process.platform, parsed.toolName);
     const info = detectSafeChainInstall(os.homedir(), process.platform);
 
     // Batch shell tools (e.g. mcp_agy-fast_fast_run_checks with commands[]) cannot safely rewrite

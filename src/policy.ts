@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { analyzeCommand } from "./parser.ts";
 import type {
+  CommandAnalysis,
   EnforcementMode,
   PolicyDecision,
   PolicyOptions,
@@ -277,7 +278,8 @@ export function buildSafeChainPrefix(
   const uniqueTools = [...new Set(tools.filter((t) => /^[a-z0-9._-]+$/i.test(t)))];
 
   if (shell === "powershell") {
-    const prefix = escapePowerShellDoubleQuoted(`${info.shimsDir};${info.binDir};`);
+    const sep = platform === "win32" ? ";" : ":";
+    const prefix = escapePowerShellDoubleQuoted(`${info.shimsDir}${sep}${info.binDir}${sep}`);
     const clearFns =
       uniqueTools.length > 0
         ? `Remove-Item ${uniqueTools.map((t) => `Function:\\${t}`).join(",")} -ErrorAction SilentlyContinue; `
@@ -317,7 +319,8 @@ export function stripExactSafeChainPrefix(
   platform: NodeJS.Platform = process.platform,
 ): string | null {
   if (shell === "powershell") {
-    const escapedPath = escapePowerShellDoubleQuoted(`${info.shimsDir};${info.binDir};`);
+    const sep = platform === "win32" ? ";" : ":";
+    const escapedPath = escapePowerShellDoubleQuoted(`${info.shimsDir}${sep}${info.binDir}${sep}`);
     const pathStmt = `$env:PATH = "${escapedPath}" + $env:PATH; `;
     if (command.startsWith(pathStmt)) {
       return command.slice(pathStmt.length);
@@ -343,9 +346,10 @@ export function stripExactSafeChainPrefix(
   if (command.startsWith(pathStmt)) {
     return command.slice(pathStmt.length);
   }
-  const fnMatch = /^unset -f (?:[a-z0-9._-]+(?: [a-z0-9._-]+)*) 2>\/dev\/null \|\| true; /.exec(
-    command,
-  );
+  const fnMatch =
+    /^(?:unset -f [a-z0-9._-]+(?: [a-z0-9._-]+)* 2>\/dev\/null \|\| true; |\{ unset -f [a-z0-9._-]+(?: [a-z0-9._-]+)* 2>\/dev\/null \|\| true; \} && )/.exec(
+      command,
+    );
   if (fnMatch) {
     const rest = command.slice(fnMatch[0].length);
     if (rest.startsWith(pathStmt)) {
@@ -422,6 +426,28 @@ export function evaluateFileWrite(
 }
 
 /**
+ * Leading virtualenv activation, optionally after one `cd`:
+ *   `source .venv/bin/activate && ...`, `cd api && . venv/bin/activate && ...`,
+ *   `.venv\Scripts\Activate.ps1; ...`
+ * Paths are limited to plain characters so nothing can be smuggled into the part we do not wrap.
+ */
+const PLAIN_PATH = String.raw`(?:[A-Za-z]:)?[\w.~\\/-]+`;
+const BASH_VENV_HEAD = new RegExp(
+  String.raw`^\s*(?:cd\s+${PLAIN_PATH}\s*&&\s*)?(?:source|\.)\s+${PLAIN_PATH}/(?:bin|Scripts)/activate\s*(?:&&|;)\s*`,
+);
+const POWERSHELL_VENV_HEAD = new RegExp(
+  String.raw`^\s*(?:(?:cd|Set-Location)\s+${PLAIN_PATH}\s*;\s*)?(?:[.&]\s+)?${PLAIN_PATH}[\\/](?:bin|Scripts)[\\/]Activate\.ps1\s*;\s*`,
+  "i",
+);
+
+/** Activation puts the virtualenv ahead of every earlier PATH entry, shims included. */
+function activatesVirtualenv(analysis: CommandAnalysis): boolean {
+  return analysis.segments.some((seg) =>
+    [seg.executable, ...seg.args].some((t) => /(?:^|[\\/])activate(?:\.(?:ps1|bat|fish|csh))?$/i.test(t)),
+  );
+}
+
+/**
  * Evaluate a shell command against the Safe Chain Guard policy.
  */
 export function evaluateCommand(
@@ -436,6 +462,26 @@ export function evaluateCommand(
   const remainderAfterExactPrefix = stripExactSafeChainPrefix(command, info, shell, platform);
   const alreadyHasExactPrefix = remainderAfterExactPrefix !== null;
   const effectiveCommand = remainderAfterExactPrefix ?? command;
+
+  // The shims must be prepended after the activation, or the virtualenv's own pip wins.
+  const venvHead = (shell === "powershell" ? POWERSHELL_VENV_HEAD : BASH_VENV_HEAD).exec(effectiveCommand)?.[0];
+  if (venvHead) {
+    const rest = evaluateCommand(effectiveCommand.slice(venvHead.length), {
+      ...options,
+      pathAlreadyProtected: false,
+    });
+    if (rest.action !== "rewrite") {
+      return rest;
+    }
+    return {
+      ...rest,
+      // Group the `|| true` so a failed activation still stops the install.
+      rewrittenCommand:
+        venvHead + rest.rewrittenCommand!.replace(/^(unset -f [^|]* \|\| true); /, "{ $1; } && "),
+      // Activation runs a script from the workspace: fine behind a prompt, never auto-allowed.
+      analysis: rest.analysis && { ...rest.analysis, isPurePackageCommand: false },
+    };
+  }
 
   const analysis = analyzeCommand(effectiveCommand, shell);
 
@@ -531,7 +577,7 @@ export function evaluateCommand(
         ? isCurrentPathProtected(effectiveInfo, actualBinaries, options.envPath ?? process.env.PATH ?? "", platform, shell)
         : false;
 
-  if (alreadyHasExactPrefix || pathProtected) {
+  if ((alreadyHasExactPrefix || pathProtected) && !activatesVirtualenv(analysis)) {
     return {
       action: "allow",
       analysis,
