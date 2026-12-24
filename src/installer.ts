@@ -69,10 +69,38 @@ function buildHookCommand(
   cliPath: string,
   harness: HarnessKind,
   mode: EnforcementMode,
+  platform: NodeJS.Platform,
 ): string {
   const modeFlag = mode === "strict" ? " --mode strict" : "";
-  return `${quotePathArg(nodeExecPath)} ${quotePathArg(cliPath)} hook --harness ${harness}${modeFlag}`;
+  const command = `${quotePathArg(nodeExecPath)} ${quotePathArg(cliPath)} hook --harness ${harness}${modeFlag}`;
+  if (harness !== "codex" || platform !== "win32") {
+    return command;
+  }
+  // Codex on Windows runs hooks with `powershell -Command` (older versions: `cmd /C`). A command
+  // that starts with a quoted path is a PowerShell syntax error, and Codex then runs the tool call
+  // anyway. This form is valid in both shells.
+  for (const p of [nodeExecPath, cliPath]) {
+    if (/[&^|<>]/.test(p)) {
+      throw new Error(`Unsupported cmd.exe character in path: '${p}'`);
+    }
+  }
+  return `cmd /d /c call ${command}`;
 }
+
+/**
+ * Recognize our own hook command. The package name is not enough: a clone in a folder with
+ * another name has no "safe-chain-guard" in its path, which duplicated hooks on reinstall.
+ */
+export function isGuardHookCommand(command: unknown): command is string {
+  return (
+    typeof command === "string" &&
+    (command.includes(GUARD_MARKER) ||
+      /[\\/](?:dist|src)[\\/]cli\.[jt]s"? hook --harness (?:antigravity|claude|codex)\b/.test(command))
+  );
+}
+
+/** Claude Code tools that run shell commands. */
+export const CLAUDE_SHELL_TOOLS = ["Bash", "PowerShell", "Monitor"] as const;
 
 function isGuardHookGroup(entry: unknown): boolean {
   if (typeof entry !== "object" || entry === null) return false;
@@ -80,8 +108,7 @@ function isGuardHookGroup(entry: unknown): boolean {
   if (!Array.isArray(rec.hooks)) return false;
   return rec.hooks.some((h) => {
     if (typeof h !== "object" || h === null) return false;
-    const cmd = (h as Record<string, unknown>).command;
-    return typeof cmd === "string" && cmd.includes(GUARD_MARKER);
+    return isGuardHookCommand((h as Record<string, unknown>).command);
   });
 }
 
@@ -118,7 +145,7 @@ export function installHooks(options: InstallOptions): InstallActionResult[] {
 
   for (const harness of options.targets) {
     const configPath = getConfigPath(harness, homeDir);
-    const command = buildHookCommand(nodeExecPath, options.cliPath, harness, mode);
+    const command = buildHookCommand(nodeExecPath, options.cliPath, harness, mode, platform);
     const config = readJsonOrEmpty(configPath);
 
     if (harness === "antigravity") {
@@ -168,16 +195,20 @@ export function installHooks(options: InstallOptions): InstallActionResult[] {
     const existingPre = Array.isArray(hooksObj.PreToolUse) ? hooksObj.PreToolUse : [];
     const filtered = existingPre.filter((entry) => !isGuardHookGroup(entry));
 
+    const shellMatcher = harness === "claude" ? CLAUDE_SHELL_TOOLS.join("|") : "Bash";
+    // Claude Code runs the tool call anyway if a hook crashes or times out, unless told otherwise.
+    const failClosed = harness === "claude" ? { onFailure: "block" } : {};
     const fileMatcher = harness === "claude" ? "Write|Edit|MultiEdit|NotebookEdit" : "apply_patch";
 
     filtered.push(
       {
-        matcher: "Bash",
+        matcher: shellMatcher,
         hooks: [
           {
             type: "command",
             command,
             timeout: 10,
+            ...failClosed,
           },
         ],
       },
@@ -188,6 +219,7 @@ export function installHooks(options: InstallOptions): InstallActionResult[] {
             type: "command",
             command,
             timeout: 10,
+            ...failClosed,
           },
         ],
       },
@@ -202,7 +234,7 @@ export function installHooks(options: InstallOptions): InstallActionResult[] {
 
     const extraHint =
       harness === "codex"
-        ? " (Reminder: run '/hooks' in Codex CLI to trust the hook.)"
+        ? " (Codex skips new or changed hooks until you approve them: review both with '/hooks' or Settings > Hooks, then start a new session.)"
         : posixShimNote;
     results.push({
       harness,

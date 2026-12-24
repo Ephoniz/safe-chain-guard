@@ -15,6 +15,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         node: ["20", "22", "24"]
+        exclude:
+          # macOS runners are scarce: use one job, on a version that runs the tests
+          - os: macos-latest
+            node: "20"
+          - os: macos-latest
+            node: "22"
 
     steps:
       - uses: actions/checkout@v4
@@ -24,7 +30,7 @@ jobs:
           node-version: ${{ matrix.node }}
 
       - name: Install devDependencies (TypeScript)
-        run: npm install
+        run: npm ci
 
       - name: Typecheck & build dist/
         run: npm run typecheck && npm run build
@@ -35,3 +41,7 @@ jobs:
       - name: Run unit, integration & adversarial test suite
         if: matrix.node != '20'
         run: npm test
+
+      - name: Fuzz the parser against real bash and dash
+        if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
+        run: npm run fuzz

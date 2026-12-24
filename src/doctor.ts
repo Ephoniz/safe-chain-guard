@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { getConfigPath } from "./installer.ts";
+import { CLAUDE_SHELL_TOOLS, getConfigPath, isGuardHookCommand } from "./installer.ts";
 import { detectSafeChainInstall, toPosixPath } from "./policy.ts";
 import type { DoctorCheckResult, DoctorReport, HarnessKind } from "./types.ts";
 
@@ -68,7 +68,7 @@ function extractInstalledHookCommand(harness: HarnessKind, homeDir: string): str
       if (!Array.isArray(g.hooks)) continue;
       for (const h of g.hooks) {
         const cmd = (h as Record<string, unknown>).command;
-        if (typeof cmd === "string" && cmd.includes("safe-chain-guard")) {
+        if (isGuardHookCommand(cmd)) {
           return cmd;
         }
       }
@@ -79,7 +79,41 @@ function extractInstalledHookCommand(harness: HarnessKind, homeDir: string): str
   }
 }
 
-function probeInstalledHook(harness: HarnessKind, commandLine: string): boolean {
+/** Shell tools of Claude Code that the installed matchers miss (e.g. PowerShell on v0.1.0 installs). */
+export function findUncoveredClaudeTools(homeDir: string): string[] {
+  let pre: unknown[] = [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(getConfigPath("claude", homeDir), "utf8")) as {
+      hooks?: { PreToolUse?: unknown[] };
+    };
+    pre = Array.isArray(parsed.hooks?.PreToolUse) ? parsed.hooks.PreToolUse : [];
+  } catch {
+    return [];
+  }
+  const covered = new Set<string>();
+  for (const group of pre as Array<{ matcher?: unknown; hooks?: Array<{ command?: unknown }> }>) {
+    if (!Array.isArray(group?.hooks) || !group.hooks.some((h) => isGuardHookCommand(h?.command))) continue;
+    for (const name of String(group.matcher ?? "").split("|")) covered.add(name.trim());
+  }
+  return covered.size === 0 ? [] : CLAUDE_SHELL_TOOLS.filter((tool) => !covered.has(tool));
+}
+
+/** Launch a hook command the way the harness does, so quoting mistakes show up here. */
+export function launchHook(
+  harness: HarnessKind,
+  commandLine: string,
+  input: string,
+  platform: NodeJS.Platform = process.platform,
+): { status: number | null; stdout: string } {
+  const options = { input, encoding: "utf8", timeout: 10000, windowsHide: true } as const;
+  const res =
+    harness === "codex" && platform === "win32"
+      ? spawnSync("powershell", ["-NoProfile", "-Command", commandLine], options)
+      : spawnSync(commandLine, { ...options, shell: true });
+  return { status: res.status, stdout: (res.stdout ?? "").trim() };
+}
+
+function probeInstalledHook(harness: HarnessKind, commandLine: string, platform: NodeJS.Platform): boolean {
   const testPayload =
     harness === "antigravity"
       ? JSON.stringify({
@@ -95,15 +129,8 @@ function probeInstalledHook(harness: HarnessKind, commandLine: string): boolean 
           tool_input: { command: "/usr/bin/npm install safe-chain-test" },
         });
 
-  const rawRes = spawnSync(commandLine, {
-    shell: true,
-    input: testPayload,
-    encoding: "utf8",
-    timeout: 5000,
-    windowsHide: true,
-  });
-  const stdout = (rawRes.stdout ?? "").trim();
-  if (rawRes.status !== 0 || !stdout) return false;
+  const { status, stdout } = launchHook(harness, commandLine, testPayload, platform);
+  if (status !== 0 || !stdout) return false;
   try {
     const out = JSON.parse(stdout) as Record<string, unknown>;
     if (harness === "antigravity") {
@@ -308,7 +335,7 @@ export function runDoctor(
     const cmd = extractInstalledHookCommand(h, homeDir);
     if (!cmd) continue;
     const label = h === "antigravity" ? "Antigravity" : h === "claude" ? "Claude Code" : "Codex CLI";
-    if (probeInstalledHook(h, cmd)) {
+    if (probeInstalledHook(h, cmd, platform)) {
       working.push(label);
     } else {
       broken.push(label);
@@ -328,6 +355,9 @@ export function runDoctor(
       name: "Installed harness hooks (live probe)",
       status: "pass",
       summary: `Verified live deny response for: ${working.join(", ")}`,
+      detail: working.includes("Codex CLI")
+        ? "Codex also needs your approval, which doctor cannot check: approve both hooks with '/hooks' after every install."
+        : undefined,
     });
   } else {
     checks.push({
@@ -335,6 +365,17 @@ export function runDoctor(
       status: "warn",
       summary: "No harness hooks installed yet",
       remediation: "Run 'safe-chain-guard install --antigravity --claude --codex' (or --dry-run first).",
+    });
+  }
+
+  const uncovered = findUncoveredClaudeTools(homeDir);
+  if (uncovered.length > 0) {
+    checks.push({
+      name: "Claude Code shell tool coverage",
+      status: "fail",
+      summary: `Hook does not run for: ${uncovered.join(", ")}`,
+      detail: "Package installs through these tools skip safe-chain-guard entirely.",
+      remediation: "Re-run 'safe-chain-guard install --claude' to update the hook matcher.",
     });
   }
 

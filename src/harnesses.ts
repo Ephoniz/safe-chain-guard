@@ -167,7 +167,12 @@ export function parseHookInput(
 export function inferShellFlavor(
   harness: HarnessKind,
   platform: NodeJS.Platform = process.platform,
+  toolName = "",
 ): ShellFlavor {
+  // Claude Code has a separate PowerShell tool (on by default on Windows for most accounts).
+  if (toolName.toLowerCase() === "powershell") {
+    return "powershell";
+  }
   if (harness === "claude") {
     return "bash";
   }
