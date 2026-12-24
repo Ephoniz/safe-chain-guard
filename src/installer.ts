@@ -69,9 +69,22 @@ function buildHookCommand(
   cliPath: string,
   harness: HarnessKind,
   mode: EnforcementMode,
+  platform: NodeJS.Platform,
 ): string {
   const modeFlag = mode === "strict" ? " --mode strict" : "";
-  return `${quotePathArg(nodeExecPath)} ${quotePathArg(cliPath)} hook --harness ${harness}${modeFlag}`;
+  const command = `${quotePathArg(nodeExecPath)} ${quotePathArg(cliPath)} hook --harness ${harness}${modeFlag}`;
+  if (harness !== "codex" || platform !== "win32") {
+    return command;
+  }
+  // Codex on Windows runs hooks with `powershell -Command` (older versions: `cmd /C`). A command
+  // that starts with a quoted path is a PowerShell syntax error, and Codex then runs the tool call
+  // anyway. This form is valid in both shells.
+  for (const p of [nodeExecPath, cliPath]) {
+    if (/[&^|<>]/.test(p)) {
+      throw new Error(`Unsupported cmd.exe character in path: '${p}'`);
+    }
+  }
+  return `cmd /d /c call ${command}`;
 }
 
 /**
@@ -132,7 +145,7 @@ export function installHooks(options: InstallOptions): InstallActionResult[] {
 
   for (const harness of options.targets) {
     const configPath = getConfigPath(harness, homeDir);
-    const command = buildHookCommand(nodeExecPath, options.cliPath, harness, mode);
+    const command = buildHookCommand(nodeExecPath, options.cliPath, harness, mode, platform);
     const config = readJsonOrEmpty(configPath);
 
     if (harness === "antigravity") {
@@ -221,7 +234,7 @@ export function installHooks(options: InstallOptions): InstallActionResult[] {
 
     const extraHint =
       harness === "codex"
-        ? " (Reminder: run '/hooks' in Codex CLI to trust the hook.)"
+        ? " (Codex skips new or changed hooks until you approve them: review both with '/hooks' or Settings > Hooks, then start a new session.)"
         : posixShimNote;
     results.push({
       harness,

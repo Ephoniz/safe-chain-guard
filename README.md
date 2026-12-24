@@ -119,7 +119,7 @@ npm test
 npm run fuzz
 ```
 
-*(For OpenAI Codex CLI, run `/hooks` inside a Codex session to trust the newly registered hooks. For enterprise/team enforcement, deploy via managed/org-required hook policies where available so hooks are fail-closed and read-only to the agent.)*
+*(**Codex skips the hooks until you approve them**, and again after every change: approve both with `/hooks` in the CLI or in Settings > Hooks in the app, then start a new session. For enterprise/team enforcement, deploy via managed/org-required hook policies where available so hooks are fail-closed and read-only to the agent.)*
 
 ## Known Limitations
 
@@ -127,6 +127,8 @@ npm run fuzz
 * **Heredocs are read as commands.** Writing a file with `cat <<EOF` that contains an `npm install` line is denied.
 * **Installs must run alone.** `npm ci && npm test` is denied; the agent is told to run two commands.
 * **Every install prompts** on Claude Code and Antigravity, even if you allow-listed it. Codex does not support `ask` in hooks, so the guard returns `allow` for plain installs there.
+* **Codex carries on if a hook fails.** `safe-chain-guard doctor` launches the hook the way Codex does, but cannot tell whether you approved it.
+* **Antigravity's sandbox** may refuse access to `~/.safe-chain` (`Access denied`) on the first try; the install works when retried outside the sandbox.
 * **Other ecosystems** (`cargo`, `gem`, `conda`, `go`) and `docker run ... npm install` are out of scope.
 
 ## Native Antigravity Plugin

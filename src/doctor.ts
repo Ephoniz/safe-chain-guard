@@ -98,7 +98,22 @@ export function findUncoveredClaudeTools(homeDir: string): string[] {
   return covered.size === 0 ? [] : CLAUDE_SHELL_TOOLS.filter((tool) => !covered.has(tool));
 }
 
-function probeInstalledHook(harness: HarnessKind, commandLine: string): boolean {
+/** Launch a hook command the way the harness does, so quoting mistakes show up here. */
+export function launchHook(
+  harness: HarnessKind,
+  commandLine: string,
+  input: string,
+  platform: NodeJS.Platform = process.platform,
+): { status: number | null; stdout: string } {
+  const options = { input, encoding: "utf8", timeout: 10000, windowsHide: true } as const;
+  const res =
+    harness === "codex" && platform === "win32"
+      ? spawnSync("powershell", ["-NoProfile", "-Command", commandLine], options)
+      : spawnSync(commandLine, { ...options, shell: true });
+  return { status: res.status, stdout: (res.stdout ?? "").trim() };
+}
+
+function probeInstalledHook(harness: HarnessKind, commandLine: string, platform: NodeJS.Platform): boolean {
   const testPayload =
     harness === "antigravity"
       ? JSON.stringify({
@@ -114,15 +129,8 @@ function probeInstalledHook(harness: HarnessKind, commandLine: string): boolean 
           tool_input: { command: "/usr/bin/npm install safe-chain-test" },
         });
 
-  const rawRes = spawnSync(commandLine, {
-    shell: true,
-    input: testPayload,
-    encoding: "utf8",
-    timeout: 5000,
-    windowsHide: true,
-  });
-  const stdout = (rawRes.stdout ?? "").trim();
-  if (rawRes.status !== 0 || !stdout) return false;
+  const { status, stdout } = launchHook(harness, commandLine, testPayload, platform);
+  if (status !== 0 || !stdout) return false;
   try {
     const out = JSON.parse(stdout) as Record<string, unknown>;
     if (harness === "antigravity") {
@@ -327,7 +335,7 @@ export function runDoctor(
     const cmd = extractInstalledHookCommand(h, homeDir);
     if (!cmd) continue;
     const label = h === "antigravity" ? "Antigravity" : h === "claude" ? "Claude Code" : "Codex CLI";
-    if (probeInstalledHook(h, cmd)) {
+    if (probeInstalledHook(h, cmd, platform)) {
       working.push(label);
     } else {
       broken.push(label);
@@ -347,6 +355,9 @@ export function runDoctor(
       name: "Installed harness hooks (live probe)",
       status: "pass",
       summary: `Verified live deny response for: ${working.join(", ")}`,
+      detail: working.includes("Codex CLI")
+        ? "Codex also needs your approval, which doctor cannot check: approve both hooks with '/hooks' after every install."
+        : undefined,
     });
   } else {
     checks.push({

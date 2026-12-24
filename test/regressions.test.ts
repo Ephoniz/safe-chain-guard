@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { findUncoveredClaudeTools } from "../src/doctor.ts";
+import { findUncoveredClaudeTools, launchHook } from "../src/doctor.ts";
 import { formatHookOutput, inferShellFlavor, parseHookInput } from "../src/harnesses.ts";
 import { installHooks, uninstallHooks } from "../src/installer.ts";
 import { splitAndTokenize } from "../src/parser.ts";
@@ -208,4 +208,44 @@ test("virtualenv activation cannot be used to get past the shims", () => {
     assert.equal(hook(cmd).decision, "deny", cmd);
   }
   assert.equal(hook("source .venv/bin/activate && pip install x", { harness: "codex" }).decision, "deny");
+});
+
+test("Codex hook command on Windows is valid in PowerShell and is replaced on reinstall", () => {
+  withTempHome((home) => {
+    const file = path.join(home, ".codex", "hooks.json");
+    const install = (cliPath: string): void => {
+      installHooks({
+        targets: ["codex"],
+        platform: "win32",
+        nodeExecPath: "C:\\Program Files\\nodejs\\node.exe",
+        cliPath,
+        homeDir: home,
+      });
+    };
+    install("D:\\my-clone\\dist\\cli.js");
+    install("D:\\my-clone\\dist\\cli.js");
+    const groups = JSON.parse(fs.readFileSync(file, "utf8")).hooks.PreToolUse;
+    assert.equal(groups.length, 2);
+    assert.equal(
+      groups[0].hooks[0].command,
+      'cmd /d /c call "C:\\Program Files\\nodejs\\node.exe" "D:\\my-clone\\dist\\cli.js" hook --harness codex',
+    );
+    assert.throws(() => install("D:\\a&b\\cli.js"), /Unsupported cmd\.exe character/);
+  });
+});
+
+test("installed Codex hook command launches through the real shell from a path with spaces", () => {
+  withTempHome((home) => {
+    const cliPath = path.join(home, "with space", "safe-chain-guard", "dist", "cli.js");
+    fs.mkdirSync(path.dirname(cliPath), { recursive: true });
+    fs.writeFileSync(
+      cliPath,
+      'const fs = require("node:fs"); console.log(process.argv.slice(2).join(" ") + "|" + fs.readFileSync(0, "utf8"));',
+    );
+    installHooks({ targets: ["codex"], cliPath, homeDir: home });
+    const config = JSON.parse(fs.readFileSync(path.join(home, ".codex", "hooks.json"), "utf8"));
+    const res = launchHook("codex", config.hooks.PreToolUse[0].hooks[0].command, "payload");
+    assert.equal(res.status, 0);
+    assert.equal(res.stdout, "hook --harness codex|payload");
+  });
 });
