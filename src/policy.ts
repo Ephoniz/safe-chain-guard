@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { analyzeCommand } from "./parser.ts";
+import { classifyPath, normalizeForComparison, PROTECTED_LABEL } from "./protected.ts";
 import type {
   CommandAnalysis,
   EnforcementMode,
@@ -10,6 +11,8 @@ import type {
   SafeChainInstallInfo,
   ShellFlavor,
 } from "./types.ts";
+
+export { normalizeTargetFilePath } from "./protected.ts";
 
 /** Detect local Aikido Safe Chain installation (`~/.safe-chain/bin` + `shims` + `posix-shims`). */
 export function detectSafeChainInstall(
@@ -50,12 +53,12 @@ export function detectSafeChainInstall(
     }
   }
 
-  let hasPosixShims = false;
+  let posixShims: string[] = [];
   if (fs.existsSync(posixShimsDir)) {
     try {
-      hasPosixShims = fs.readdirSync(posixShimsDir).length > 0;
+      posixShims = fs.readdirSync(posixShimsDir).map((f) => f.toLowerCase());
     } catch {
-      hasPosixShims = false;
+      posixShims = [];
     }
   }
 
@@ -65,7 +68,8 @@ export function detectSafeChainInstall(
     binDir,
     shimsDir,
     posixShimsDir,
-    hasPosixShims,
+    hasPosixShims: posixShims.length > 0,
+    posixShims,
     binaryPath,
     availableShims,
   };
@@ -126,79 +130,18 @@ function escapeBashSingleQuoted(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-function normalizeForComparison(p: string, platform: NodeJS.Platform): string {
-  const resolved = path.resolve(p).replace(/[\\/]+$/, "");
-  return platform === "win32" ? resolved.toLowerCase() : resolved;
+function safeChainRootOf(info: SafeChainInstallInfo, platform: NodeJS.Platform): string | undefined {
+  const P = platform === "win32" ? path.win32 : path.posix;
+  return P.isAbsolute(info.binDir) ? P.dirname(info.binDir) : undefined;
 }
 
-/**
- * Resolve existing ancestor via `fs.realpathSync.native` so symlinks/junctions
- * cannot disguise writes to protected paths (H1 #4).
- */
-function resolveRealPathBestEffort(targetPath: string): string {
-  try {
-    return fs.realpathSync.native(targetPath);
-  } catch {
-    const parts: string[] = [];
-    let current = targetPath;
-    for (let i = 0; i < 64; i++) {
-      const parent = path.dirname(current);
-      if (parent === current) break;
-      parts.unshift(path.basename(current));
-      current = parent;
-      if (fs.existsSync(current)) {
-        try {
-          return path.join(fs.realpathSync.native(current), ...parts);
-        } catch {
-          return targetPath;
-        }
-      }
-    }
-    return targetPath;
-  }
+function isAbsoluteEntry(entry: string, platform: NodeJS.Platform): boolean {
+  return platform === "win32" ? path.win32.isAbsolute(entry) : entry.startsWith("/");
 }
 
-/**
- * Expand `~`, `$HOME`, `${HOME}`, `$env:USERPROFILE`, `%USERPROFILE%`, and
- * sanitize Windows NTFS trailing dots/spaces & Alternate Data Streams (`::$DATA`) (H1).
- */
-export function normalizeTargetFilePath(
-  rawPath: string,
-  homeDir: string,
-  cwd: string | undefined,
-  platform: NodeJS.Platform,
-): string {
-  let expanded = rawPath.trim();
-
-  if (expanded === "~") {
-    expanded = homeDir;
-  } else if (expanded.startsWith("~/") || expanded.startsWith("~\\")) {
-    expanded = path.join(homeDir, expanded.slice(2));
-  }
-  expanded = expanded
-    .replace(/^\$\{HOME\}(?=[\\/]|$)/, homeDir)
-    .replace(/^\$HOME(?=[\\/]|$)/, homeDir)
-    .replace(/^\$env:USERPROFILE(?=[\\/]|$)/i, homeDir)
-    .replace(/^%USERPROFILE%(?=[\\/]|$)/i, homeDir);
-
-  if (platform === "win32") {
-    const drivePrefix = /^[A-Za-z]:/.test(expanded) ? expanded.slice(0, 2) : "";
-    let body = drivePrefix ? expanded.slice(2) : expanded;
-    const colonIdx = body.indexOf(":");
-    if (colonIdx >= 0) {
-      body = body.slice(0, colonIdx);
-    }
-    body = body
-      .split(/[\\/]/)
-      .map((seg) => (seg === "." || seg === ".." ? seg : seg.replace(/[. ]+$/, "")))
-      .join("\\");
-    expanded = `${drivePrefix}${body}`;
-  }
-
-  const baseDir = cwd ?? process.cwd();
-  const resolved = path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(baseDir, expanded);
-  const real = resolveRealPathBestEffort(resolved);
-  return normalizeForComparison(real, platform);
+/** Shims in the folder that the rewrite will really use. */
+function shimNames(info: SafeChainInstallInfo, posixOnWindows: boolean): string[] {
+  return posixOnWindows ? (info.posixShims ?? info.availableShims) : info.availableShims;
 }
 
 /**
@@ -226,8 +169,7 @@ export function isCurrentPathProtected(
   const sep = platform === "win32" ? ";" : ":";
   const entries = envPath
     .split(sep)
-    .map((e) => e.trim())
-    .filter(Boolean);
+    .map((e) => e.trim());
 
   const normShims = normalizeForComparison(effectiveShimsDir, platform);
   const normBin = normalizeForComparison(info.binDir, platform);
@@ -235,6 +177,9 @@ export function isCurrentPathProtected(
   let shimsIdx = -1;
   let binIdx = -1;
   for (let i = 0; i < entries.length; i++) {
+    // An empty or relative entry means the current folder, which the repository controls
+    if (shimsIdx === -1 && !isAbsoluteEntry(entries[i]!, platform)) return false;
+    if (!entries[i]) continue;
     const norm = normalizeForComparison(entries[i]!, platform);
     if (shimsIdx === -1 && norm === normShims) shimsIdx = i;
     if (binIdx === -1 && norm === normBin) binIdx = i;
@@ -246,7 +191,7 @@ export function isCurrentPathProtected(
 
   const exts = platform === "win32" && !usePosixShims ? [".cmd", ".ps1", ".exe", ".bat", ""] : ["", ".exe"];
   for (const tool of tools) {
-    if (!info.availableShims.includes(tool.toLowerCase())) {
+    if (!shimNames(info, usePosixShims).includes(tool.toLowerCase())) {
       return false;
     }
     for (let i = 0; i < shimsIdx; i++) {
@@ -359,9 +304,6 @@ export function stripExactSafeChainPrefix(
   return null;
 }
 
-const WORKSPACE_PROTECTED_REGEX =
-  /(?:^|[\\/])(?:(?:\.agents?|_agents?|\.codex)[\\/]hooks\.json|\.claude[\\/]settings(?:\.local)?\.json|\.npmrc|\.yarnrc(?:\.yml)?|pip\.conf|pip\.ini|\.pypirc|uv\.toml)$/i;
-
 /**
  * H1 + C3 Self-Protection: Evaluate file-write/edit tool calls to prevent an agent
  * from modifying Safe Chain (shims, bin, CA certs), global or project harness hook
@@ -371,57 +313,23 @@ export function evaluateFileWrite(
   filePaths: string[],
   options: PolicyOptions = {},
 ): PolicyDecision {
-  const platform: NodeJS.Platform = options.platform ?? process.platform;
-  const homeDir = options.homeDir ?? os.homedir();
-  const safeChainRoot = normalizeForComparison(
-    resolveRealPathBestEffort(path.join(homeDir, ".safe-chain")),
-    platform,
-  );
-  const protectedFiles = [
-    path.join(homeDir, ".gemini", "config", "hooks.json"),
-    path.join(homeDir, ".claude", "settings.json"),
-    path.join(homeDir, ".claude", "settings.local.json"),
-    path.join(homeDir, ".codex", "hooks.json"),
-  ].map((p) => normalizeForComparison(resolveRealPathBestEffort(p), platform));
-
-  const guardRoot = options.guardRootDir
-    ? normalizeForComparison(resolveRealPathBestEffort(options.guardRootDir), platform)
-    : null;
-
+  const ctx = {
+    platform: options.platform ?? process.platform,
+    homeDir: options.homeDir ?? os.homedir(),
+    cwd: options.cwd,
+    guardRootDir: options.guardRootDir,
+    nodeExecPath: options.nodeExecPath,
+    safeChainRoot: options.safeChainInfo && safeChainRootOf(options.safeChainInfo, options.platform ?? process.platform),
+  };
   for (const rawPath of filePaths) {
-    if (!rawPath) continue;
-    const norm = normalizeTargetFilePath(rawPath, homeDir, options.cwd, platform);
-    const sep = platform === "win32" ? "\\" : "/";
-
-    if (norm === safeChainRoot || norm.startsWith(`${safeChainRoot}${sep}`)) {
+    const hit = rawPath ? classifyPath(rawPath, ctx) : null;
+    if (hit?.relation === "inside") {
       return {
         action: "deny",
-        reason: `[safe-chain-guard] Blocked write to protected Aikido Safe Chain path: '${rawPath}'.`,
-      };
-    }
-
-    if (protectedFiles.includes(norm)) {
-      return {
-        action: "deny",
-        reason: `[safe-chain-guard] Blocked write to protected agent hook config: '${rawPath}'.`,
-      };
-    }
-
-    if (WORKSPACE_PROTECTED_REGEX.test(norm)) {
-      return {
-        action: "deny",
-        reason: `[safe-chain-guard] Blocked write to protected project hook or registry config: '${rawPath}'.`,
-      };
-    }
-
-    if (guardRoot && (norm === guardRoot || norm.startsWith(`${guardRoot}${sep}`))) {
-      return {
-        action: "deny",
-        reason: `[safe-chain-guard] Blocked write to safe-chain-guard installation directory: '${rawPath}'.`,
+        reason: `[safe-chain-guard] Blocked write to ${PROTECTED_LABEL[hit.kind]}: '${rawPath}'.`,
       };
     }
   }
-
   return { action: "allow" };
 }
 
@@ -439,6 +347,10 @@ const POWERSHELL_VENV_HEAD = new RegExp(
   String.raw`^\s*(?:(?:cd|Set-Location)\s+${PLAIN_PATH}\s*;\s*)?(?:[.&]\s+)?${PLAIN_PATH}[\\/](?:bin|Scripts)[\\/]Activate\.ps1\s*;\s*`,
   "i",
 );
+
+export const COMPOUND_REASON =
+  "[safe-chain-guard] Blocked compound command mixing a package install with non-package-manager commands. " +
+  "Run the package installation as its own command so safe-chain-guard can wrap it without altering permissions on other commands.";
 
 /** Activation puts the virtualenv ahead of every earlier PATH entry, shims included. */
 function activatesVirtualenv(analysis: CommandAnalysis): boolean {
@@ -479,11 +391,21 @@ export function evaluateCommand(
       rewrittenCommand:
         venvHead + rest.rewrittenCommand!.replace(/^(unset -f [^|]* \|\| true); /, "{ $1; } && "),
       // Activation runs a script from the workspace: fine behind a prompt, never auto-allowed.
-      analysis: rest.analysis && { ...rest.analysis, isPurePackageCommand: false },
+      analysis: rest.analysis && { ...rest.analysis, isPurePackageCommand: false, isSimpleInstall: false },
     };
   }
 
-  const analysis = analyzeCommand(effectiveCommand, shell);
+  const analysis = analyzeCommand(effectiveCommand, shell, {
+    platform,
+    homeDir: options.homeDir,
+    cwd: options.cwd,
+    guardRootDir: options.guardRootDir,
+    nodeExecPath: options.nodeExecPath,
+    safeChainRoot: safeChainRootOf(info, platform),
+    shimsDir: info.shimsDir,
+    posixShimsDir: info.posixShimsDir,
+    binDir: info.binDir,
+  });
 
   if (analysis.tamperingReasons.length > 0) {
     return {
@@ -554,7 +476,7 @@ export function evaluateCommand(
     if (!options.safeChainInfo) {
       const ok = ensurePosixShims(info);
       if (ok) {
-        effectiveInfo = { ...info, hasPosixShims: true };
+        effectiveInfo = { ...info, hasPosixShims: true, posixShims: info.availableShims };
       }
     }
     if (!effectiveInfo.hasPosixShims) {
@@ -563,6 +485,19 @@ export function evaluateCommand(
         reason:
           `[safe-chain-guard] Blocked on Windows Git Bash: extensionless POSIX shims not found in '${info.posixShimsDir}' ` +
           `(Git Bash ignores Windows .cmd shims). Run 'safe-chain-guard install --claude' to generate POSIX shims.`,
+        analysis,
+      };
+    }
+  }
+
+  if (platform === "win32" && shell === "bash") {
+    const stale = analysis.invocations.find((inv) => !shimNames(effectiveInfo, true).includes(inv.actualBinary.toLowerCase()));
+    if (stale) {
+      return {
+        action: "deny",
+        reason:
+          `[safe-chain-guard] Blocked on Windows Git Bash: no POSIX shim for '${stale.actualBinary}' in '${info.posixShimsDir}'. ` +
+          `Run 'safe-chain-guard install --claude' to regenerate the shims.`,
         analysis,
       };
     }
@@ -578,6 +513,10 @@ export function evaluateCommand(
         : false;
 
   if ((alreadyHasExactPrefix || pathProtected) && !activatesVirtualenv(analysis)) {
+    // Any other command in the line could move the shims (`hash -p`, `printf -v PATH`, a sourced file)
+    if (!analysis.isPurePackageCommand && !analysis.isPureWithSafeOutputPipe) {
+      return { action: "deny", reason: COMPOUND_REASON, analysis };
+    }
     return {
       action: "allow",
       analysis,
@@ -607,7 +546,7 @@ export function evaluateCommand(
   );
   return {
     action: "rewrite",
-    reason: `[safe-chain-guard] Prepended Aikido Safe Chain shims & bin to PATH for: ${toolsSummary}.`,
+    reason: `[safe-chain-guard] Prepended Aikido Safe Chain shims & bin to PATH for: ${toolsSummary}.${analysis.warnings.map((w) => ` Note: ${w}`).join("")}`,
     rewrittenCommand,
     analysis,
   };

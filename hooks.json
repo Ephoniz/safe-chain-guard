@@ -13,7 +13,7 @@
         ]
       },
       {
-        "matcher": "write_file|edit_file|mcp_agy-fast_fast_apply_edits",
+        "matcher": "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits",
         "hooks": [
           {
             "type": "command",

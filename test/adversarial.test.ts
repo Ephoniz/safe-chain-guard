@@ -109,6 +109,10 @@ test("C3: exact prefix followed by explicit bypass or tampering is still denied"
   assert.equal(res.action, "deny");
 });
 
+/** The corpus mixes dialects: read each command with the shell that would run it. */
+const shellFor = (cmd: string): "bash" | "powershell" =>
+  /^(?:\$env:|\$p=|& |try \{|\[scriptblock\]|Set-Alias|Start-Process|Rename-Item)|n`pm/.test(cmd) ? "powershell" : "bash";
+
 test("H1: full adversarial parser-differential evasion corpus is blocked (inverted default)", () => {
   const evasions = [
     "n\\pm install evil-pkg",
@@ -136,7 +140,7 @@ test("H1: full adversarial parser-differential evasion corpus is blocked (invert
     const res = evaluateCommand(cmd, {
       mode: "hybrid",
       platform: "linux",
-      shell: "bash",
+      shell: shellFor(cmd),
       safeChainInfo: POSIX_INFO,
     });
     assert.equal(res.action, "deny", `Expected DENY for evasion: ${cmd} (got ${res.action})`);
@@ -202,7 +206,7 @@ test("C3 & M2: self-protection blocks guard uninstall, config/shim moves, regist
     const res = evaluateCommand(cmd, {
       mode: "hybrid",
       platform: "linux",
-      shell: "bash",
+      shell: shellFor(cmd),
       safeChainInfo: POSIX_INFO,
     });
     assert.equal(res.action, "deny", `Expected DENY for tampering: ${cmd}`);
@@ -412,7 +416,7 @@ test("H2: second-round shell compound syntax, prefix flags, -en/-enco, globs, an
     const res = evaluateCommand(cmd, {
       mode: "hybrid",
       platform: "linux",
-      shell: "bash",
+      shell: shellFor(cmd),
       safeChainInfo: POSIX_INFO,
     });
     assert.notEqual(res.action, "allow", `Expected non-allow for Round 2 evasion: ${cmd}`);

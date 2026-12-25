@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.3.0
+
+**Upgrading:** run `safe-chain-guard install --all` again (or only the agents you use) and approve the two Codex hooks with `/hooks`.
+
+A security review of 0.2.0 found ways around the guard. If you use 0.2.0, update.
+
+### Security
+- New command reader for bash, PowerShell and cmd. Comments, heredocs, `$'...'`, escaped quotes and PowerShell's typographic quotes could hide an install from the old one, or make Codex approve a second command.
+- Codex: `allow` is now only for plain registry installs. `npx`, `uv run`, git and URL packages, and options that run or write something else are denied.
+- Codex: file edits made with `apply_patch`, including moves, are checked. 0.2.0 did not read them.
+- Codex: interactive shells are denied, since later input does not reach the hooks.
+- Shell commands get the same file protection as edit tools: `sed -i`, `ln`, `cd` into the folder, `find -delete`, links, wildcards and Windows path aliases.
+- `~/.codex/config.toml`, `~/.aikido`, `bunfig.toml` and other registry files are protected.
+- Registry, proxy, `NODE_OPTIONS` and Safe Chain settings cannot be changed around an install.
+- Installs behind options, aliases and unknown wrappers are recognized (`pnpm -w add`, `poetry sync`, `setsid npm install`).
+- A very long or deeply nested command could outlast the hook timeout. Commands that cannot be read in time are denied.
+- `doctor` no longer starts programs from the current folder on Windows.
+
+### Fixed
+- Writing a file or a commit message that mentions `npm install` is no longer denied.
+- Reinstalling keeps strict mode, the permissions of the settings file, and other hooks in the same group.
+
+### Added
+- `npm run fuzz` also runs the rewritten commands, checks what Codex would approve, and covers PowerShell.
+
 ## 0.2.0
 
 **Upgrading from 0.1.0:** run `safe-chain-guard install --all` again (or only the agents you use), then approve the two Codex hooks with `/hooks`. The old Claude hook does not cover PowerShell and the old Codex hook does not start on Windows; `doctor` reports both.

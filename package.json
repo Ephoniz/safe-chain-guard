@@ -1,6 +1,6 @@
 {
   "name": "safe-chain-guard",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Deterministic PreToolUse harness guardrail that helps keep Claude Code, OpenAI Codex CLI, and Antigravity routed through Aikido Safe Chain.",
   "author": "Maruan Aguerdouh",
   "repository": {

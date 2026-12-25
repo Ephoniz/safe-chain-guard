@@ -44,6 +44,11 @@ function parseMode(args: string[]): EnforcementMode {
   return raw === "strict" ? "strict" : "hybrid";
 }
 
+/** The mode given on the command line, so that reinstalling does not silently drop strict mode. */
+function parseExplicitMode(args: string[]): EnforcementMode | undefined {
+  return getFlagValue(args, "--mode") ? parseMode(args) : undefined;
+}
+
 function parseHarness(args: string[]): HarnessKind | undefined {
   const raw = getFlagValue(args, "--harness")?.toLowerCase();
   if (raw === "antigravity" || raw === "claude" || raw === "codex") {
@@ -125,17 +130,26 @@ async function runHookCommand(args: string[]): Promise<void> {
 
     const parsed = parseHookInput(payload, forcedHarness);
 
+    const policyContext = {
+      guardRootDir,
+      nodeExecPath: process.execPath,
+      homeDir: os.homedir(),
+      cwd: parsed.cwd,
+    };
+    const print = (out: Record<string, unknown> | null): void => {
+      if (out !== null) process.stdout.write(`${JSON.stringify(out)}\n`);
+    };
+
     // File-write / edit self-protection (H1 + C3)
-    if (parsed.commands.length === 0 && parsed.filePaths.length > 0) {
-      const fileDecision = evaluateFileWrite(parsed.filePaths, {
-        guardRootDir,
-        homeDir: os.homedir(),
-        cwd: parsed.cwd,
-      });
-      const out = formatHookOutput(parsed, fileDecision);
-      if (out !== null) {
-        process.stdout.write(`${JSON.stringify(out)}\n`);
+    if (parsed.filePaths.length > 0) {
+      const fileDecision = evaluateFileWrite(parsed.filePaths, policyContext);
+      if (fileDecision.action === "deny" || parsed.commands.length === 0) {
+        print(formatHookOutput(parsed, fileDecision));
+        return;
       }
+    }
+    if (parsed.toolName === "apply_patch" && parsed.filePaths.length === 0) {
+      print(formatDenyOutput(parsed.harness, "[safe-chain-guard] Denied: could not read any file path from this patch."));
       return;
     }
 
@@ -154,15 +168,14 @@ async function runHookCommand(args: string[]): Promise<void> {
           mode,
           shell,
           safeChainInfo: info,
-          guardRootDir,
+          ...policyContext,
         });
         if (decision.action !== "allow") {
           const reason =
             decision.action === "deny"
               ? (decision.reason ?? "[safe-chain-guard] Blocked command inside batch shell tool.")
               : `[safe-chain-guard] Blocked package install inside batch shell tool ('${cmd}'): run package installs via run_command so safe-chain-guard can wrap PATH safely.`;
-          const out = formatDenyOutput(parsed.harness, reason);
-          process.stdout.write(`${JSON.stringify(out)}\n`);
+          print(formatDenyOutput(parsed.harness, reason));
           return;
         }
       }
@@ -173,12 +186,9 @@ async function runHookCommand(args: string[]): Promise<void> {
       mode,
       shell,
       safeChainInfo: info,
-      guardRootDir,
+      ...policyContext,
     });
-    const output = formatHookOutput(parsed, decision);
-    if (output !== null) {
-      process.stdout.write(`${JSON.stringify(output)}\n`);
-    }
+    print(formatHookOutput(parsed, decision));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     const deny = formatDenyOutput(
@@ -219,6 +229,8 @@ function runCheckCommand(args: string[]): void {
     mode,
     shell,
     safeChainInfo: info,
+    guardRootDir: getGuardRootDir(),
+    nodeExecPath: process.execPath,
   });
   console.log(
     JSON.stringify(
@@ -231,6 +243,7 @@ function runCheckCommand(args: string[]): void {
         rewrittenCommand: decision.rewrittenCommand ?? null,
         isPurePackageCommand: decision.analysis?.isPurePackageCommand ?? false,
         isPureWithSafeOutputPipe: decision.analysis?.isPureWithSafeOutputPipe ?? false,
+        isSimpleInstall: decision.analysis?.isSimpleInstall ?? false,
         invocations: decision.analysis?.invocations ?? [],
         tamperingReasons: decision.analysis?.tamperingReasons ?? [],
         evasionReasons: decision.analysis?.evasionReasons ?? [],
@@ -287,7 +300,7 @@ async function main(): Promise<void> {
     const results = installHooks({
       targets,
       cliPath,
-      mode: parseMode(rest),
+      mode: parseExplicitMode(rest),
       dryRun: rest.includes("--dry-run"),
     });
     for (const r of results) {

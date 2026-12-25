@@ -55,10 +55,16 @@ export interface CommandAnalysis {
   tamperingReasons: string[];
   /** Unmodeled / evasive shell constructs detected (inverted default). */
   evasionReasons: string[];
-  /** True ONLY when EVERY segment is a pure package install or safe `cd` (Codex security gate). */
+  /** What the person approving the command should know. */
+  warnings: string[];
+  /** True ONLY when EVERY segment is a pure package install or safe `cd`. */
   isPurePackageCommand: boolean;
   /** True when all non-PM segments are strictly safe read-only output pipe sinks (M1, ask-harnesses only). */
   isPureWithSafeOutputPipe: boolean;
+  /** A plain install from the default registry. The only form approved where nobody is asked (Codex). */
+  isSimpleInstall: boolean;
+  /** Starts a shell or REPL that later takes input no hook can see (Codex `write_stdin`). */
+  opensInteractiveShell: boolean;
   /** True if command nesting exceeded MAX_DEPTH (fail-closed signal). */
   depthExceeded: boolean;
 }
@@ -76,6 +82,8 @@ export interface SafeChainInstallInfo {
   posixShimsDir: string;
   /** Whether extensionless POSIX shims exist in posixShimsDir. */
   hasPosixShims: boolean;
+  /** Names present in posixShimsDir. */
+  posixShims?: string[];
   /** Absolute path to the safe-chain executable, if found. */
   binaryPath?: string;
   /** Available shim base names (lowercased, without .cmd/.ps1). */
@@ -91,6 +99,8 @@ export interface PolicyOptions {
   pathAlreadyProtected?: boolean;
   /** Guard install root directory for self-protection checks. */
   guardRootDir?: string;
+  /** Node executable that the hook commands start. */
+  nodeExecPath?: string;
   /** User home directory for self-protection checks. */
   homeDir?: string;
   /** Agent working directory from hook payload (H1 relative path resolution). */
