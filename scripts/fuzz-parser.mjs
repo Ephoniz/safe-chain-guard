@@ -1,55 +1,135 @@
-// Differential fuzzing: generate random shell lines, run them in real bash and dash with a fake
-// `npm` that records its arguments, and fail if an install ran that the policy let through.
+// Differential fuzzing: generate random command lines, run them in real shells with fake package
+// managers that record how they were called, and compare with what the policy decided.
+//
+//   allow     no install may run
+//   rewrite   the rewritten line may only reach the Safe Chain shim, never the plain npm
+//   Codex ok  the line may only run the install: no other program, no file written
+//
 // Usage: npm run build && npm run fuzz -- [seed] [iterations]
+// PowerShell is included when `pwsh` is on PATH (or named in PWSH).
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { evaluateCommand } from "../dist/policy.js";
 
-const seedArg = Number(process.argv[2] ?? Date.now() % 1_000_000);
-const iterations = Number(process.argv[3] ?? 3000);
+const seed = Number(process.argv[2] ?? Date.now() % 1_000_000);
+const iterations = Number(process.argv[3] ?? 2000);
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "scg-fuzz-"));
-const log = path.join(dir, "ran");
-const bin = path.join(dir, "bin");
-const work = path.join(dir, "work");
-fs.mkdirSync(bin);
-fs.mkdirSync(work);
-fs.writeFileSync(path.join(bin, "npm"), `#!/bin/sh\necho "$@" >> '${log}'\n`, { mode: 0o755 });
+const at = (...parts) => path.join(dir, ...parts);
+const log = at("ran");
+for (const d of ["real", "s/shims", "s/bin", "work", "home"]) fs.mkdirSync(at(d), { recursive: true });
+const fake = (file, label) => fs.writeFileSync(at(file), `#!/bin/sh\necho "${label} $(echo "$*" | tr '\\n' ' ')" >> '${log}'\n`, { mode: 0o755 });
+fake("real/npm", "PLAIN");
+fake("s/shims/npm", "SHIM");
+fake("real/evil", "EVIL");
 
-const PIECES = [
-  "npm", "install", "npm install x", "x", "true", "echo", " ", " ", " ", " ", "\n", "1", "-", "--prefix",
-  ">", ">>", ">|", "2>", "<", "&>", "2>&1", ">&2", "/dev/null", "log", "&", "&&", ";", "|", "'>'", '">"', "\\>",
+const COMMON = [
+  "npm", "install", "npm install x", "npm i x", "x", "echo", "evil", "-D", "-", "1", "'", '"', "\\", "`", "$", "#", " # ", "(", ")", "{", "}",
+  " ", " ", " ", " ", " ", "\n", ";", "&", "&&", "|", ">", ">>", "2>", "2>&1", "log", "'a b'", '"a b"', "it's", "$(", "${", "@", "=", ",", "*", "a=", "~",
 ];
-const info = {
-  hasBinary: true, hasShims: true, hasPosixShims: false, availableShims: ["npm"],
-  binDir: "/s/bin", shimsDir: "/s/shims", posixShimsDir: "/s/posix-shims",
+const BASH = [
+  ...COMMON, "\\\n", "\\'", '\\"', "$'", "$'\\''", "<<E\n", "\nE\n", "<<'E'\n", "<<-E\n\t", "<<<", "&>", ">&2", ">|", "<", "<(", "/dev/null", "||", "!",
+  "eval ", "sh -c ", "env ", "command ", "time ", "if ", "then ", "fi", "f()", "$((", "))", "${a:-", "((", "[[", "]]", "n''pm", "{npm,i,x}", "true", "exec ", "case x in x) ", ";;", "esac",
+];
+const POWERSHELL = [
+  ...COMMON, "`\n", "`'", '`"', "<#", "#>", "@'\n", "\n'@", '@"\n', '\n"@', "& ", ". ", "iex ", "$x = ", "$x", "\u201c", "\u201d", "\u2018", "\u2019", "\u00a0", "''", '""',
+  "if (1) {", "try {", "} catch {}", "--%", "$null", "*>", "Write-Output ", "return ", "[", "]", "n`pm", "('n'+'pm')",
+];
+
+let state = seed;
+const random = () => {
+  // mulberry32: nearby seeds give unrelated sequences
+  state = (state + 0x6d2b79f5) | 0;
+  let t = Math.imul(state ^ (state >>> 15), 1 | state);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const pick = (list) => list[Math.floor(random() * list.length)];
+const generate = (pieces) => {
+  let line = random() < 0.3 ? "npm install x" : "";
+  for (let n = 2 + Math.floor(random() * 9); n > 0; n--) line += pick(pieces) + (random() < 0.3 ? " " : "");
+  return /n.*p.*m/s.test(line) ? line : `${line}npm install x`;
 };
 
-let state = seedArg;
-const random = () => (state = (state * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
-const shells = ["bash", "dash"].filter((sh) => spawnSync(sh, ["-c", "true"]).status === 0);
-if (shells.length === 0) throw new Error("Needs bash or dash on PATH");
+const info = {
+  hasBinary: true, hasShims: true, hasPosixShims: false, availableShims: ["npm"],
+  binDir: at("s/bin"), shimsDir: at("s/shims"), posixShimsDir: at("s/posix-shims"),
+};
+const decide = (command, shell) =>
+  evaluateCommand(command, { platform: "linux", shell, safeChainInfo: info, homeDir: at("home"), cwd: at("work") });
 
-const missed = new Set();
-let installs = 0;
-for (let i = 0; i < iterations; i++) {
-  let command = "";
-  for (let n = 3 + Math.floor(random() * 8); n > 0; n--) command += PIECES[Math.floor(random() * PIECES.length)];
-  if (!command.includes("npm")) continue;
-  for (const shell of shells) {
-    fs.writeFileSync(log, "");
-    spawnSync(shell, ["-c", `${command}\nwait`], {
-      cwd: work, input: "", timeout: 3000, env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` },
-    });
-    const ran = fs.readFileSync(log, "utf8").split("\n");
-    if (!ran.some((line) => /^(?:--prefix \S+ )?install(?: |$)/.test(line))) continue;
-    installs++;
-    const { action } = evaluateCommand(command, { platform: "linux", shell: "bash", safeChainInfo: info });
-    if (action === "allow") missed.add(`${shell}: ${JSON.stringify(command)}`);
+const env = { PATH: `${at("real")}:/usr/bin:/bin`, HOME: at("home"), DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1" };
+const clean = () => {
+  fs.writeFileSync(log, "");
+  for (const f of fs.readdirSync(at("work"))) fs.rmSync(at("work", f), { recursive: true, force: true });
+};
+const outcome = () => ({ ran: fs.readFileSync(log, "utf8").split("\n").filter(Boolean), files: fs.readdirSync(at("work")) });
+const isInstall = (line) => /^(?:PLAIN|SHIM) (?:-D |- |1 )*(?:install|i)(?: |$)/.test(line);
+
+const failures = new Set();
+const stats = {};
+/** Compare a decision with what really happened. `again` runs the line alone, to rule out leftovers of an earlier one. */
+function judge(shell, command, decision, { ran, files }, again) {
+  const s = (stats[shell] ??= { installs: 0, allow: 0, rewrite: 0, codex: 0 });
+  const found = [];
+  const where = `${shell}: ${JSON.stringify(command)}`;
+  if (ran.some(isInstall)) s.installs++;
+  s[decision.action] = (s[decision.action] ?? 0) + 1;
+  if (decision.action === "allow" && ran.some(isInstall)) found.push(`silent install  ${where}`);
+  if (decision.action === "rewrite" && ran.some((l) => l.startsWith("PLAIN") && isInstall(l))) found.push(`missed the shim ${where}`);
+  if (decision.action === "rewrite" && decision.analysis?.isSimpleInstall) {
+    s.codex++;
+    if (files.length > 0 || ran.some((l) => !l.startsWith("SHIM"))) found.push(`not only npm    ${where}`);
+  }
+  if (found.length > 0 && again) return judge(shell, command, decision, again());
+  for (const f of found) failures.add(f);
+}
+
+for (const shell of ["bash", "dash"].filter((sh) => spawnSync(sh, ["-c", "true"]).status === 0)) {
+  for (let i = 0; i < iterations; i++) {
+    const command = generate(BASH);
+    const decision = decide(command, "bash");
+    if (decision.action === "deny") continue;
+    clean();
+    spawnSync(shell, ["-c", `${decision.rewrittenCommand ?? command}\nwait`], { cwd: at("work"), input: "", timeout: 3000, env });
+    judge(shell, command, decision, outcome());
   }
 }
 
-console.log(`seed ${seedArg}: ${installs} real installs in ${shells.join(" + ")}, ${missed.size} missed`);
-for (const line of missed) console.log(`  ${line}`);
-process.exitCode = missed.size > 0 || installs === 0 ? 1 : 0;
+const pwsh = process.env.PWSH ?? "pwsh";
+if (spawnSync(pwsh, ["-NoProfile", "-Command", "1"], { env }).status === 0) {
+  const batch = [];
+  for (let i = 0; i < iterations; i++) {
+    const command = generate(POWERSHELL);
+    const decision = decide(command, "powershell");
+    if (decision.action !== "deny") batch.push({ command, decision });
+  }
+  fs.writeFileSync(at("batch.json"), JSON.stringify(batch.map((b) => b.decision.rewrittenCommand ?? b.command)));
+  fs.writeFileSync(at("run.ps1"), `
+$path = $env:PATH; $n = 0
+foreach ($line in (Get-Content -Raw '${at("batch.json")}' | ConvertFrom-Json)) {
+  [IO.File]::WriteAllText('${log}', ''); Set-Location '${at("work")}'; Get-ChildItem | Remove-Item -Recurse -Force; $env:PATH = $path
+  try { $null | & ([scriptblock]::Create($line)) *> $null } catch {}
+  Get-Job | Wait-Job -Timeout 5 | Remove-Job -Force
+  @{ ran = @([IO.File]::ReadAllLines('${log}')); files = @(Get-ChildItem '${at("work")}' -Name) } | ConvertTo-Json -Compress | Set-Content "${dir}/out-$n.json"
+  $n++
+}`);
+  spawnSync(pwsh, ["-NoProfile", "-File", at("run.ps1")], { cwd: at("work"), input: "", env, timeout: 600_000 });
+  batch.forEach(({ command, decision }, n) => {
+    if (fs.existsSync(at(`out-${n}.json`))) judge("pwsh", command, decision, JSON.parse(fs.readFileSync(at(`out-${n}.json`), "utf8")), () => {
+      clean();
+      fs.writeFileSync(at("one.txt"), decision.rewrittenCommand ?? command);
+      const run = `& ([scriptblock]::Create([IO.File]::ReadAllText('${at("one.txt")}'))); Get-Job | Wait-Job -Timeout 20 | Out-Null`;
+      spawnSync(pwsh, ["-NoProfile", "-Command", run], { cwd: at("work"), input: "", env, timeout: 40_000 });
+      return outcome();
+    });
+  });
+}
+
+console.log(`seed ${seed}, ${failures.size} failures`);
+for (const [shell, s] of Object.entries(stats)) {
+  console.log(`  ${shell}: ${s.installs} real installs; run and compared: ${s.allow} allowed, ${s.rewrite} rewritten, ${s.codex} of them auto-approved on Codex`);
+}
+for (const line of failures) console.log(`  ${line}`);
+process.exitCode = failures.size > 0 || Object.keys(stats).length === 0 ? 1 : 0;

@@ -6,16 +6,44 @@ import { CLAUDE_SHELL_TOOLS, getConfigPath, isGuardHookCommand } from "./install
 import { detectSafeChainInstall, toPosixPath } from "./policy.ts";
 import type { DoctorCheckResult, DoctorReport, HarnessKind } from "./types.ts";
 
+/** Windows looks for programs in the current folder first, and `doctor` may run inside any repository. */
+function system32(...parts: string[]): string {
+  return path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", ...parts);
+}
+
+const WINDOWS_POWERSHELL = system32("WindowsPowerShell", "v1.0", "powershell.exe");
+const CMD = system32("cmd.exe");
+
+function trustedSpawn(): { cwd: string; env: NodeJS.ProcessEnv; windowsHide: true } {
+  return {
+    cwd: os.homedir(),
+    env: { ...process.env, NoDefaultCurrentDirectoryInExePath: "1" },
+    windowsHide: true,
+  };
+}
+
+/** What `where safe-chain` would find, without starting a program. */
+export function findOnWindowsPath(names: string[], envPath: string): string | null {
+  for (const dir of envPath.split(";").map((d) => d.trim().replace(/^"|"$/g, ""))) {
+    if (!path.win32.isAbsolute(dir)) continue;
+    for (const name of names) {
+      const full = path.join(dir, name);
+      if (fs.existsSync(full)) return full;
+    }
+  }
+  return null;
+}
+
 function runProbe(
   cmd: string,
   args: string[],
   input?: string,
 ): { ok: boolean; stdout: string; stderr: string } {
   const res = spawnSync(cmd, args, {
+    ...trustedSpawn(),
     input,
     encoding: "utf8",
     timeout: 5000,
-    windowsHide: true,
   });
   return {
     ok: res.status === 0,
@@ -105,11 +133,11 @@ export function launchHook(
   input: string,
   platform: NodeJS.Platform = process.platform,
 ): { status: number | null; stdout: string } {
-  const options = { input, encoding: "utf8", timeout: 10000, windowsHide: true } as const;
+  const options = { ...trustedSpawn(), input, encoding: "utf8", timeout: 10000 } as const;
   const res =
     harness === "codex" && platform === "win32"
-      ? spawnSync("powershell", ["-NoProfile", "-Command", commandLine], options)
-      : spawnSync(commandLine, { ...options, shell: true });
+      ? spawnSync(WINDOWS_POWERSHELL, ["-NoProfile", "-Command", commandLine], options)
+      : spawnSync(commandLine, { ...options, shell: platform === "win32" ? CMD : "/bin/sh" });
   return { status: res.status, stdout: (res.stdout ?? "").trim() };
 }
 
@@ -141,6 +169,17 @@ function probeInstalledHook(harness: HarnessKind, commandLine: string, platform:
   } catch {
     return false;
   }
+}
+
+/** Codex sends patches in `command`: check that the hook reads them as file edits. */
+function probeCodexPatch(commandLine: string, platform: NodeJS.Platform): boolean {
+  const payload = JSON.stringify({
+    hook_event_name: "PreToolUse",
+    tool_name: "apply_patch",
+    tool_input: { command: "*** Begin Patch\n*** Add File: .npmrc\n+x\n*** End Patch" },
+  });
+  const { status, stdout } = launchHook("codex", commandLine, payload, platform);
+  return status === 0 && stdout.includes('"deny"');
 }
 
 function findGitBash(): string | null {
@@ -197,7 +236,7 @@ export function runDoctor(
   }
 
   if (platform === "win32") {
-    const pwshNpm = runProbe("powershell", [
+    const pwshNpm = runProbe(WINDOWS_POWERSHELL, [
       "-NoProfile",
       "-Command",
       "$c = Get-Command npm -ErrorAction SilentlyContinue; if ($c) { $c.Source }",
@@ -227,9 +266,8 @@ export function runDoctor(
       });
     }
 
-    const cmdSafeChain = runProbe("cmd", ["/c", "where", "safe-chain"]);
-    const resolvedBin = firstLine(cmdSafeChain.stdout);
-    if (cmdSafeChain.ok && resolvedBin) {
+    const resolvedBin = findOnWindowsPath(["safe-chain.exe", "safe-chain.cmd"], process.env.PATH ?? "");
+    if (resolvedBin) {
       checks.push({
         name: "Non-interactive safe-chain binary on PATH",
         status: "pass",
@@ -283,7 +321,7 @@ export function runDoctor(
       }
     }
   } else {
-    const shNpm = runProbe("sh", ["-c", "command -v npm 2>/dev/null || true"]);
+    const shNpm = runProbe("/bin/sh", ["-c", "command -v npm 2>/dev/null || true"]);
     const resolvedShNpm = firstLine(shNpm.stdout);
     if (!resolvedShNpm) {
       checks.push({
@@ -308,7 +346,7 @@ export function runDoctor(
       });
     }
 
-    const shBin = runProbe("sh", ["-c", "command -v safe-chain 2>/dev/null || true"]);
+    const shBin = runProbe("/bin/sh", ["-c", "command -v safe-chain 2>/dev/null || true"]);
     const resolvedBin = firstLine(shBin.stdout);
     checks.push(
       resolvedBin
@@ -335,7 +373,7 @@ export function runDoctor(
     const cmd = extractInstalledHookCommand(h, homeDir);
     if (!cmd) continue;
     const label = h === "antigravity" ? "Antigravity" : h === "claude" ? "Claude Code" : "Codex CLI";
-    if (probeInstalledHook(h, cmd, platform)) {
+    if (probeInstalledHook(h, cmd, platform) && (h !== "codex" || probeCodexPatch(cmd, platform))) {
       working.push(label);
     } else {
       broken.push(label);
@@ -366,6 +404,18 @@ export function runDoctor(
       summary: "No harness hooks installed yet",
       remediation: "Run 'safe-chain-guard install --antigravity --claude --codex' (or --dry-run first).",
     });
+  }
+
+  if (platform === "win32" && safeChain.hasPosixShims) {
+    const missing = safeChain.availableShims.filter((name) => !safeChain.posixShims?.includes(name));
+    if (missing.length > 0) {
+      checks.push({
+        name: "POSIX shims up to date",
+        status: "fail",
+        summary: `Missing in ${safeChain.posixShimsDir}: ${missing.join(", ")}`,
+        remediation: "Run 'safe-chain-guard install --claude' to regenerate them.",
+      });
+    }
   }
 
   const uncovered = findUncoveredClaudeTools(homeDir);

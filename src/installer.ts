@@ -45,7 +45,10 @@ function writeJsonAtomic(filePath: string, data: Record<string, unknown>): void 
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const serialized = `${JSON.stringify(data, null, 2)}\n`;
   const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmpPath, serialized, "utf8");
+  // Settings can hold tokens: keep the owner's permissions, and start private
+  const mode = fs.existsSync(filePath) ? fs.statSync(filePath).mode & 0o777 : 0o600;
+  fs.writeFileSync(tmpPath, serialized, { encoding: "utf8", mode });
+  fs.chmodSync(tmpPath, mode);
   if (fs.existsSync(filePath)) {
     try {
       fs.copyFileSync(filePath, `${filePath}.bak`);
@@ -112,6 +115,29 @@ function isGuardHookGroup(entry: unknown): boolean {
   });
 }
 
+function installedInStrictMode(config: Record<string, unknown>): boolean {
+  const commands: string[] = [];
+  JSON.stringify(config, (key, value: unknown) => {
+    if (key === "command" && isGuardHookCommand(value)) commands.push(value);
+    return value;
+  });
+  return commands.some((c) => / --mode[ =]strict\b/.test(c));
+}
+
+/** Current Antigravity names, then the ones that older versions used. */
+export const ANTIGRAVITY_FILE_MATCHER =
+  "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits";
+
+/** Keep other people's hooks when they share a group with ours. */
+function withoutGuardHooks(entries: unknown[]): unknown[] {
+  return entries.flatMap((entry) => {
+    if (!isGuardHookGroup(entry)) return [entry];
+    const group = entry as { hooks: Array<{ command?: unknown } | null> };
+    const others = group.hooks.filter((h) => !isGuardHookCommand(h?.command));
+    return others.length > 0 ? [{ ...group, hooks: others }] : [];
+  });
+}
+
 export function getConfigPath(harness: HarnessKind, homeDir: string): string {
   if (harness === "antigravity") {
     return path.join(homeDir, ".gemini", "config", "hooks.json");
@@ -125,7 +151,6 @@ export function getConfigPath(harness: HarnessKind, homeDir: string): string {
 export function installHooks(options: InstallOptions): InstallActionResult[] {
   const homeDir = options.homeDir ?? os.homedir();
   const platform = options.platform ?? process.platform;
-  const mode: EnforcementMode = options.mode ?? "hybrid";
   const nodeExecPath = options.nodeExecPath ?? process.execPath;
   const dryRun = Boolean(options.dryRun);
   const results: InstallActionResult[] = [];
@@ -145,8 +170,9 @@ export function installHooks(options: InstallOptions): InstallActionResult[] {
 
   for (const harness of options.targets) {
     const configPath = getConfigPath(harness, homeDir);
-    const command = buildHookCommand(nodeExecPath, options.cliPath, harness, mode, platform);
     const config = readJsonOrEmpty(configPath);
+    const mode: EnforcementMode = options.mode ?? (installedInStrictMode(config) ? "strict" : "hybrid");
+    const command = buildHookCommand(nodeExecPath, options.cliPath, harness, mode, platform);
 
     if (harness === "antigravity") {
       config[GUARD_MARKER] = {
@@ -163,7 +189,7 @@ export function installHooks(options: InstallOptions): InstallActionResult[] {
             ],
           },
           {
-            matcher: "write_file|edit_file|mcp_agy-fast_fast_apply_edits",
+            matcher: ANTIGRAVITY_FILE_MATCHER,
             hooks: [
               {
                 type: "command",
@@ -193,7 +219,7 @@ export function installHooks(options: InstallOptions): InstallActionResult[] {
         ? (config.hooks as Record<string, unknown>)
         : {};
     const existingPre = Array.isArray(hooksObj.PreToolUse) ? hooksObj.PreToolUse : [];
-    const filtered = existingPre.filter((entry) => !isGuardHookGroup(entry));
+    const filtered = withoutGuardHooks(existingPre);
 
     const shellMatcher = harness === "claude" ? CLAUDE_SHELL_TOOLS.join("|") : "Bash";
     // Claude Code runs the tool call anyway if a hook crashes or times out, unless told otherwise.
@@ -310,9 +336,9 @@ export function uninstallHooks(
       continue;
     }
 
-    const before = hooksObj.PreToolUse.length;
-    const afterList = hooksObj.PreToolUse.filter((entry) => !isGuardHookGroup(entry));
-    if (afterList.length === before) {
+    const present = hooksObj.PreToolUse.some(isGuardHookGroup);
+    const afterList = withoutGuardHooks(hooksObj.PreToolUse);
+    if (!present) {
       results.push({
         harness,
         configPath,

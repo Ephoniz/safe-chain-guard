@@ -1,3 +1,4 @@
+import { COMPOUND_REASON } from "./policy.ts";
 import type {
   HarnessKind,
   ParsedHookInput,
@@ -11,13 +12,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function extractPathsFromPatchText(patchText: string): string[] {
   const paths: string[] = [];
-  const regex = /^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+(.+)$/gm;
+  const regex = /^\*\*\*\s+(?:(?:Update|Add|Delete)\s+File|Move\s+to):\s+(.+)$/gm;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(patchText)) !== null) {
     const p = match[1]?.trim();
     if (p) paths.push(p);
   }
   return paths;
+}
+
+function isPatchText(text: string): boolean {
+  return /^\s*(?:\S+\s*)?\*\*\* Begin Patch/.test(text) || /^\*\*\*\s+(?:Update|Add|Delete)\s+File:/m.test(text);
+}
+
+/** Codex sends the patch of `apply_patch` in `command`, the same field as a shell command. */
+function isPatchCall(toolName: string, args: Record<string, unknown>): boolean {
+  return toolName === "apply_patch" || (typeof args.command === "string" && /^\s*\*\*\* Begin Patch/.test(args.command));
 }
 
 function extractFilePathsFromArgs(args: Record<string, unknown>): string[] {
@@ -31,6 +41,8 @@ function extractFilePathsFromArgs(args: Record<string, unknown>): string[] {
     "notebookPath",
     "target_file",
     "TargetFile",
+    "AbsolutePath",
+    "destination",
   ]) {
     const val = args[key];
     if (typeof val === "string" && val.trim()) {
@@ -39,14 +51,16 @@ function extractFilePathsFromArgs(args: Record<string, unknown>): string[] {
   }
   if (Array.isArray(args.edits)) {
     for (const item of args.edits) {
-      if (isRecord(item) && typeof item.path === "string" && item.path.trim()) {
-        paths.push(item.path.trim());
+      if (!isRecord(item)) continue;
+      for (const key of ["path", "file_path", "filePath", "TargetFile"]) {
+        const val = item[key];
+        if (typeof val === "string" && val.trim()) paths.push(val.trim());
       }
     }
   }
-  for (const patchKey of ["patch", "input", "diff"]) {
+  for (const patchKey of ["patch", "input", "diff", "command"]) {
     const val = args[patchKey];
-    if (typeof val === "string" && val.includes("*** ")) {
+    if (typeof val === "string" && isPatchText(val)) {
       paths.push(...extractPathsFromPatchText(val));
     }
   }
@@ -101,8 +115,9 @@ export function parseHookInput(
     const args = isRecord(toolCall.args) ? toolCall.args : {};
     const commands = extractCommandsFromArgs(args);
     const command = commands[0] ?? null;
-    const filePaths = commands.length === 0 ? extractFilePathsFromArgs(args) : [];
-    const argsCwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : cwd;
+    const filePaths = extractFilePathsFromArgs(args);
+    const givenCwd = args.Cwd ?? args.cwd;
+    const argsCwd = typeof givenCwd === "string" && givenCwd.trim() ? givenCwd.trim() : cwd;
 
     return {
       harness: "antigravity",
@@ -134,10 +149,8 @@ export function parseHookInput(
   if (typeof payload.tool_input === "string") {
     filePaths = extractPathsFromPatchText(payload.tool_input);
   } else {
-    commands = extractCommandsFromArgs(rawToolInput);
-    if (commands.length === 0) {
-      filePaths = extractFilePathsFromArgs(rawToolInput);
-    }
+    commands = isPatchCall(toolName, rawToolInput) ? [] : extractCommandsFromArgs(rawToolInput);
+    filePaths = extractFilePathsFromArgs(rawToolInput);
   }
 
   let harness: HarnessKind = forcedHarness ?? "claude";
@@ -204,13 +217,20 @@ export function formatDenyOutput(
  * - Returns `null` on benign pass-through (empty stdout no-op, L1).
  * - Antigravity & Claude Code (`ask` mode): permit rewriting pure installs OR
  *   pure installs piped into safe read-only output sinks (`tail`, `head`, `Select-Object`) (M1).
- * - Codex CLI (`allow` mode): ONLY permits rewriting strictly `isPurePackageCommand` (B3).
+ * - Codex CLI (`allow` mode): hooks cannot ask there, so ONLY plain registry installs are approved.
  */
 export function formatHookOutput(
   input: ParsedHookInput,
   decision: PolicyDecision,
 ): Record<string, unknown> | null {
   if (decision.action === "allow") {
+    if (input.harness === "codex" && decision.analysis?.opensInteractiveShell) {
+      return formatDenyOutput(
+        input.harness,
+        "[safe-chain-guard] Blocked interactive shell: Codex does not show hooks what is typed into it later. " +
+          "Run each command on its own instead.",
+      );
+    }
     return null;
   }
 
@@ -223,13 +243,16 @@ export function formatHookOutput(
 
   const isPure = Boolean(decision.analysis?.isPurePackageCommand);
   const isSafePiped = Boolean(decision.analysis?.isPureWithSafeOutputPipe);
-  const rewriteAllowed = input.harness === "codex" ? isPure : isPure || isSafePiped;
 
-  if (!rewriteAllowed) {
+  if (!isPure && !isSafePiped) {
+    return formatDenyOutput(input.harness, COMPOUND_REASON);
+  }
+  if (input.harness === "codex" && !decision.analysis?.isSimpleInstall) {
     return formatDenyOutput(
       input.harness,
-      "[safe-chain-guard] Blocked compound command mixing a package install with non-package-manager commands. " +
-        "Run the package installation as its own command so safe-chain-guard can wrap it without altering permissions on other commands.",
+      "[safe-chain-guard] Codex hooks cannot ask the user, so only plain registry installs are approved " +
+        "(for example 'npm install express' or 'pip install -r requirements.txt', alone in the command). " +
+        "Ask the user to run this one in their own terminal.",
     );
   }
 
