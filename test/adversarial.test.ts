@@ -208,6 +208,7 @@ test("C3 & M2: self-protection blocks guard uninstall, config/shim moves, regist
       platform: "linux",
       shell: shellFor(cmd),
       safeChainInfo: POSIX_INFO,
+      homeDir: "/home/pam", // the default is the real home, a Windows path on Windows
     });
     assert.equal(res.action, "deny", `Expected DENY for tampering: ${cmd}`);
   }
