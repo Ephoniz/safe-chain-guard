@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0
+
+### Changed
+- Installs follow the permission mode of the agent instead of always asking.
+  - Claude Code: no prompt in `bypassPermissions`. In `auto`, plain registry installs run, and Claude Code's own review decides on the rest (`npx`, `uv run`, git packages). Other modes still ask.
+  - Codex: `npx`, `uv run`, git packages, pipes and virtualenvs are no longer denied. 0.3.0 assumed that a hook's `allow` skipped Codex's approval. It does not: Codex applies its own approval and sandbox settings to the rewritten command.
+  - Antigravity: its own permission settings decide.
+- What was denied is still denied in every mode.
+
+### Security
+- Installs started with Claude Code's Monitor tool are denied. Claude Code ignores rewritten commands there, so Safe Chain never saw them.
+
+No reinstall is needed after updating a global install.
+
 ## 0.3.0
 
 **Upgrading:** run `safe-chain-guard install --all` again (or only the agents you use) and approve the two Codex hooks with `/hooks`.

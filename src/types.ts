@@ -59,9 +59,9 @@ export interface CommandAnalysis {
   warnings: string[];
   /** True ONLY when EVERY segment is a pure package install or safe `cd`. */
   isPurePackageCommand: boolean;
-  /** True when all non-PM segments are strictly safe read-only output pipe sinks (M1, ask-harnesses only). */
+  /** True when all non-PM segments are strictly safe read-only output pipe sinks (M1). */
   isPureWithSafeOutputPipe: boolean;
-  /** A plain install from the default registry. The only form approved where nobody is asked (Codex). */
+  /** A plain install from the default registry: Safe Chain checks all of it, and nothing else runs. */
   isSimpleInstall: boolean;
   /** Starts a shell or REPL that later takes input no hook can see (Codex `write_stdin`). */
   opensInteractiveShell: boolean;
@@ -127,6 +127,8 @@ export interface ParsedHookInput {
   command: string | null;
   /** Target file path(s) if this is a file-write/edit tool call. */
   filePaths: string[];
+  /** Permission mode the agent runs in, as Claude Code and Codex report it (`default`, `auto`, `bypassPermissions`...). */
+  permissionMode?: string;
   /** Agent working directory from hook stdin payload (if provided). */
   cwd?: string;
   /** Original tool_input object for Claude Code / Codex updatedInput preservation. */

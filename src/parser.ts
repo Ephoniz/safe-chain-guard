@@ -263,7 +263,7 @@ class Analyzer {
     let background = false;
     for (const seg of lexed.segments) {
       if (/^(?:&|&>)$/.test(seg.precedingOperator)) background = true;
-      if (!/^(?:|&&|;|\n)$/.test(seg.precedingOperator)) this.simple = false;
+      if (!/^(?:|&&|;|\n|\|)$/.test(seg.precedingOperator)) this.simple = false;
       const before = this.invocations.length;
       this.segment(seg, dialect, depth);
       if (background && this.invocations.length > before && depth === 0) {
@@ -801,11 +801,14 @@ class Analyzer {
       if (u.args.length !== 1 || target?.dynamic || target?.glob) this.simple = false;
       return;
     }
-    this.simple = false;
     if (plain && seg.precedingOperator === "|" && OUTPUT_FILTERS.has(base) && !seg.redirects.some((r) => r.writesFile)) {
       this.hasNonPackageSegment = true;
+      const operands = u.args.filter((a) => a.dynamic || a.glob || !/^(?:-[\w-]+|\d+)$/.test(a.text));
+      const isPattern = base === "grep" && operands.length === 1 && !operands[0]!.dynamic && !operands[0]!.glob;
+      if (operands.length > 0 && !isPattern) this.simple = false;
       return;
     }
+    this.simple = false;
     this.markOther();
     if (INERT.has(base) || base === "command") return;
 
@@ -992,7 +995,7 @@ class Analyzer {
       warnings: this.warnings,
       isPurePackageCommand: !this.hasNonPackageSegment && any,
       isPureWithSafeOutputPipe: !this.hasUnsafeNonPackageSegment && any,
-      isSimpleInstall: this.simple && !this.hasNonPackageSegment && any,
+      isSimpleInstall: this.simple && !this.hasUnsafeNonPackageSegment && any,
       opensInteractiveShell: this.opensInteractiveShell,
       depthExceeded: this.depthExceeded,
     };

@@ -15,7 +15,7 @@ const WIN_INFO: SafeChainInstallInfo = {
   availableShims: ["npm", "npx", "pip", "pip3", "python", "python3"],
 };
 
-test("Antigravity adapter parses CommandLine, emits ask+overwrite for pure install, deny on bypass, null on benign", () => {
+test("Antigravity adapter parses CommandLine, emits allow+overwrite for pure install, deny on bypass, null on benign", () => {
   const stdin = {
     hookEventName: "PreToolUse",
     toolCall: {
@@ -29,7 +29,7 @@ test("Antigravity adapter parses CommandLine, emits ask+overwrite for pure insta
   assert.equal(parsed.command, "npm install express");
   assert.equal(inferShellFlavor("antigravity", "win32"), "powershell");
 
-  // Pure install -> C1: decision is "ask" (never auto-grants "allow"!)
+  // "allow" passes the call on to Antigravity's own permission check. "auto_approve" would skip it.
   const rewriteDecision = evaluateCommand(parsed.command!, {
     mode: "hybrid",
     platform: "win32",
@@ -38,7 +38,7 @@ test("Antigravity adapter parses CommandLine, emits ask+overwrite for pure insta
   });
   const out = formatHookOutput(parsed, rewriteDecision);
   assert.ok(out !== null);
-  assert.equal(out.decision, "ask");
+  assert.equal(out.decision, "allow");
   assert.deepEqual(Object.keys(out).sort(), ["decision", "overwrite", "reason"]);
   const overwrite = out.overwrite as Record<string, unknown>;
   assert.equal(typeof overwrite.CommandLine, "string");

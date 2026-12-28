@@ -3,7 +3,7 @@
 //
 //   allow     no install may run
 //   rewrite   the rewritten line may only reach the Safe Chain shim, never the plain npm
-//   Codex ok  the line may only run the install: no other program, no file written
+//   auto ok   the line may only run the install: no other program, no file written
 //
 // Usage: npm run build && npm run fuzz -- [seed] [iterations]
 // PowerShell is included when `pwsh` is on PATH (or named in PWSH).
@@ -71,7 +71,7 @@ const failures = new Set();
 const stats = {};
 /** Compare a decision with what really happened. `again` runs the line alone, to rule out leftovers of an earlier one. */
 function judge(shell, command, decision, { ran, files }, again) {
-  const s = (stats[shell] ??= { installs: 0, allow: 0, rewrite: 0, codex: 0 });
+  const s = (stats[shell] ??= { installs: 0, allow: 0, rewrite: 0, auto: 0 });
   const found = [];
   const where = `${shell}: ${JSON.stringify(command)}`;
   if (ran.some(isInstall)) s.installs++;
@@ -79,7 +79,7 @@ function judge(shell, command, decision, { ran, files }, again) {
   if (decision.action === "allow" && ran.some(isInstall)) found.push(`silent install  ${where}`);
   if (decision.action === "rewrite" && ran.some((l) => l.startsWith("PLAIN") && isInstall(l))) found.push(`missed the shim ${where}`);
   if (decision.action === "rewrite" && decision.analysis?.isSimpleInstall) {
-    s.codex++;
+    s.auto++;
     if (files.length > 0 || ran.some((l) => !l.startsWith("SHIM"))) found.push(`not only npm    ${where}`);
   }
   if (found.length > 0 && again) return judge(shell, command, decision, again());
@@ -129,7 +129,7 @@ foreach ($line in (Get-Content -Raw '${at("batch.json")}' | ConvertFrom-Json)) {
 
 console.log(`seed ${seed}, ${failures.size} failures`);
 for (const [shell, s] of Object.entries(stats)) {
-  console.log(`  ${shell}: ${s.installs} real installs; run and compared: ${s.allow} allowed, ${s.rewrite} rewritten, ${s.codex} of them auto-approved on Codex`);
+  console.log(`  ${shell}: ${s.installs} real installs; run and compared: ${s.allow} allowed, ${s.rewrite} rewritten, ${s.auto} of them approved in auto mode`);
 }
 for (const line of failures) console.log(`  ${line}`);
 process.exitCode = failures.size > 0 || Object.keys(stats).length === 0 ? 1 : 0;

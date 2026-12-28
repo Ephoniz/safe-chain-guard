@@ -244,7 +244,7 @@ const LOCAL_REQUIREMENTS = /^(?!.*:\/\/)(?!.*\.\.)[\w][\w./-]*\.(?:txt|in)$/;
 
 /**
  * A plain install from the default registry, with nothing that could run or write anything else.
- * Codex cannot ask, so only these are approved there.
+ * In Claude Code's auto mode only these skip its own review.
  */
 export function isSimpleInstall(tool: string, args: string[]): boolean {
   const allowed = SIMPLE_SUBCOMMANDS[tool];

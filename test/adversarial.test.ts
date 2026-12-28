@@ -424,7 +424,7 @@ test("H2: second-round shell compound syntax, prefix flags, -en/-enco, globs, an
   }
 });
 
-test("M1: read-only output pipes allowed on ask harnesses (Antigravity/Claude) and denied on Codex; PowerShell backtick escapes do not false-positive", () => {
+test("M1: read-only output pipes are wrapped on every agent; PowerShell backtick escapes do not false-positive", () => {
   const piped = "npx tsc --noEmit | tail -20";
   const decision = evaluateCommand(piped, {
     mode: "hybrid",
@@ -438,7 +438,7 @@ test("M1: read-only output pipes allowed on ask harnesses (Antigravity/Claude) a
     parseHookInput({ toolCall: { name: "run_command", args: { CommandLine: piped } } }),
     decision,
   );
-  assert.equal(agyOut?.decision, "ask");
+  assert.equal(agyOut?.decision, "allow");
 
   const claudeOut = formatHookOutput(
     parseHookInput({ tool_name: "Bash", tool_input: { command: piped } }),
@@ -450,7 +450,7 @@ test("M1: read-only output pipes allowed on ask harnesses (Antigravity/Claude) a
     parseHookInput({ turn_id: "t3", tool_name: "Bash", tool_input: { command: piped } }),
     decision,
   ) as { hookSpecificOutput: { permissionDecision: string } };
-  assert.equal(codexOut.hookSpecificOutput.permissionDecision, "deny");
+  assert.equal(codexOut.hookSpecificOutput.permissionDecision, "allow");
 
   // M1 #2: PowerShell backtick escape is NOT Bash backtick command substitution!
   const psBacktick = 'Write-Host "Checking `$PATH`nfor npm status"';

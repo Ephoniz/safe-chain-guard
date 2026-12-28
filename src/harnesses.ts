@@ -172,6 +172,7 @@ export function parseHookInput(
     commands,
     command: commands[0] ?? null,
     filePaths,
+    ...(typeof payload.permission_mode === "string" ? { permissionMode: payload.permission_mode } : {}),
     cwd,
     rawToolInput,
   };
@@ -212,12 +213,25 @@ export function formatDenyOutput(
 }
 
 /**
- * Serialize a PolicyDecision into the exact PreToolUse stdout JSON contract.
+ * What to tell Claude Code or Codex about a rewritten install. The guard adds no prompt of its own
+ * where the user has turned prompts off: Safe Chain decides there.
  *
- * - Returns `null` on benign pass-through (empty stdout no-op, L1).
- * - Antigravity & Claude Code (`ask` mode): permit rewriting pure installs OR
- *   pure installs piped into safe read-only output sinks (`tail`, `head`, `Select-Object`) (M1).
- * - Codex CLI (`allow` mode): hooks cannot ask there, so ONLY plain registry installs are approved.
+ * - Codex: `allow` is the only way to rewrite. It approves nothing, Codex still applies its own
+ *   sandbox and approval settings to the rewritten command.
+ * - Claude Code, `bypassPermissions`: `allow`, as for any other command.
+ * - Claude Code, `auto`: `allow` for what Safe Chain checks in full. The rest (`npx`, `uv run`, git
+ *   packages) runs other code too, so no decision: Claude Code's own review still applies.
+ * - Claude Code, other modes: `ask`.
+ */
+function rewriteDecision(input: ParsedHookInput, decision: PolicyDecision): "allow" | "ask" | undefined {
+  if (input.harness === "codex" || input.permissionMode === "bypassPermissions") return "allow";
+  if (input.permissionMode !== "auto") return "ask";
+  return decision.analysis?.isSimpleInstall ? "allow" : undefined;
+}
+
+/**
+ * Serialize a PolicyDecision into the exact PreToolUse stdout JSON contract.
+ * Returns `null` on benign pass-through (empty stdout no-op, L1).
  */
 export function formatHookOutput(
   input: ParsedHookInput,
@@ -247,12 +261,11 @@ export function formatHookOutput(
   if (!isPure && !isSafePiped) {
     return formatDenyOutput(input.harness, COMPOUND_REASON);
   }
-  if (input.harness === "codex" && !decision.analysis?.isSimpleInstall) {
+  if (input.toolName === "Monitor") {
     return formatDenyOutput(
       input.harness,
-      "[safe-chain-guard] Codex hooks cannot ask the user, so only plain registry installs are approved " +
-        "(for example 'npm install express' or 'pip install -r requirements.txt', alone in the command). " +
-        "Ask the user to run this one in their own terminal.",
+      "[safe-chain-guard] Claude Code ignores rewritten commands in Monitor, so Safe Chain would not see this install. " +
+        "Run it with the Bash tool instead.",
     );
   }
 
@@ -268,8 +281,9 @@ export function formatHookOutput(
       input.rawArgs && typeof input.rawArgs.command === "string" && typeof input.rawArgs.CommandLine !== "string"
         ? "command"
         : "CommandLine";
+    // `allow` only passes the call on: Antigravity's own permission settings still decide
     return {
-      decision: "ask",
+      decision: "allow",
       reason: decision.reason ?? "[safe-chain-guard] Enforced Aikido Safe Chain PATH.",
       overwrite: {
         [argKey]: decision.rewrittenCommand,
@@ -282,14 +296,15 @@ export function formatHookOutput(
       ? "cmd"
       : "command";
 
-  const permissionDecision = input.harness === "codex" ? "allow" : "ask";
+  const permissionDecision = rewriteDecision(input, decision);
 
   return {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
-      permissionDecision,
-      permissionDecisionReason:
-        decision.reason ?? "[safe-chain-guard] Enforced Aikido Safe Chain PATH.",
+      ...(permissionDecision && {
+        permissionDecision,
+        permissionDecisionReason: decision.reason ?? "[safe-chain-guard] Enforced Aikido Safe Chain PATH.",
+      }),
       updatedInput: {
         ...(input.rawToolInput ?? {}),
         [cmdKey]: decision.rewrittenCommand,

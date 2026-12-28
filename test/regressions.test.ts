@@ -154,12 +154,6 @@ test("redirections cannot hide a package manager from the parser", () => {
   assert.equal(hook(">log /usr/bin/npm install evil").decision, "deny");
 });
 
-test("Codex never auto-allows an install that writes to a file", () => {
-  for (const cmd of ["npm install x > ~/.bashrc", "npm install x >> f", "npm install x &> f", "npm install x 2>| f"]) {
-    assert.equal(hook(cmd, { harness: "codex" }).decision, "deny", cmd);
-  }
-});
-
 test("splitAndTokenize drops redirections but keeps quoted and escaped text", () => {
   const tokens = (cmd: string): string[][] => splitAndTokenize(cmd).map((s) => s.tokens);
   assert.deepEqual(tokens('pip install "requests>=2"'), [["pip", "install", "requests>=2"]]);
@@ -207,7 +201,6 @@ test("virtualenv activation cannot be used to get past the shims", () => {
   ]) {
     assert.equal(hook(cmd).decision, "deny", cmd);
   }
-  assert.equal(hook("source .venv/bin/activate && pip install x", { harness: "codex" }).decision, "deny");
 });
 
 test("Codex hook command on Windows is valid in PowerShell and is replaced on reinstall", () => {
