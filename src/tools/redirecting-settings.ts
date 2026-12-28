@@ -1,4 +1,5 @@
 import { set } from "./managers.ts";
+import { subcommandIndex } from "./subcommand.ts";
 
 /**
  * Settings that change where packages come from, who vouches for them, or which program runs during
@@ -92,7 +93,10 @@ const WRITES_WITHOUT_A_VERB = set("poetry pdm");
 
 /** Persistent settings that would redirect later installs. */
 export function changesRegistryConfig(tool: string, args: string[]): boolean {
-  const [command = "", action = ""] = args.filter((a) => !a.startsWith("-")).map((a) => a.toLowerCase());
+  const commandAt = subcommandIndex(tool, args);
+  const command = args[commandAt]?.toLowerCase() ?? "";
+  const rest = args.slice(commandAt + 1);
+  const action = rest[subcommandIndex(tool, rest)]?.toLowerCase() ?? "";
   if (tool === "poetry" && command === "source" && action === "add") return true;
 
   const isConfig = CONFIG_COMMANDS.has(command);

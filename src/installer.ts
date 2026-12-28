@@ -5,7 +5,7 @@ import { AGENTS, getConfigPath } from "./installer/agents.ts";
 import type { HookProgram } from "./installer/hook-command.ts";
 import { buildHookCommand } from "./installer/hook-command.ts";
 import { installedMode } from "./installer/mode.ts";
-import { readSettings, writeSettings } from "./installer/settings-file.ts";
+import { readSettings, type Settings, writeSettings } from "./installer/settings-file.ts";
 import type { HookGroup } from "./installer/settings-format.ts";
 import { SETTINGS_FORMATS } from "./installer/settings-format.ts";
 import { detectSafeChainInstall, ensurePosixShims } from "./policy.ts";
@@ -35,6 +35,9 @@ export interface InstallActionResult {
   message: string;
 }
 
+/** A settings file with a mistake in it, which only the user can correct. */
+export class SettingsError extends Error {}
+
 const HOOK_TIMEOUT_SECONDS = 10;
 
 function hookGroups(harness: HarnessKind, command: string): HookGroup[] {
@@ -43,6 +46,25 @@ function hookGroups(harness: HarnessKind, command: string): HookGroup[] {
     matcher: names.join("|"),
     hooks: [{ type: "command", command, timeout: HOOK_TIMEOUT_SECONDS, ...hookFields }],
   }));
+}
+
+interface AgentSettings {
+  harness: HarnessKind;
+  configPath: string;
+  settings: Settings;
+}
+
+/** All files are read before one is written: a broken one must not leave half of the agents changed. */
+function readAllSettings(targets: HarnessKind[], homeDir: string): AgentSettings[] {
+  return targets.map((harness) => {
+    const configPath = getConfigPath(harness, homeDir);
+    try {
+      return { harness, configPath, settings: readSettings(configPath) };
+    } catch (error) {
+      const why = (error as Error).message.replace(/\s+/g, " ");
+      throw new SettingsError(`Nothing was changed, because ${configPath} could not be read: ${why}`);
+    }
+  });
 }
 
 /** Claude Code uses Git Bash on Windows, which needs its own shims. Returns what to say about it. */
@@ -66,6 +88,7 @@ export function installHooks(options: InstallOptions): InstallActionResult[] {
     cliPath,
     platform,
   };
+  const files = readAllSettings(targets, homeDir);
   const needsPosixShims = platform === "win32" && targets.includes("claude");
   const notes: Record<HarnessKind, string> = {
     antigravity: "",
@@ -73,9 +96,7 @@ export function installHooks(options: InstallOptions): InstallActionResult[] {
     codex: CODEX_NEXT_STEP,
   };
 
-  return targets.map((harness) => {
-    const configPath = getConfigPath(harness, homeDir);
-    const settings = readSettings(configPath);
+  return files.map(({ harness, configPath, settings }) => {
     const mode = options.mode ?? installedMode(settings);
     const command = buildHookCommand(program, harness, mode);
     SETTINGS_FORMATS[harness].add(settings, hookGroups(harness, command));
@@ -93,14 +114,12 @@ export function uninstallHooks(
   homeDir: string = os.homedir(),
   dryRun = false,
 ): InstallActionResult[] {
-  return targets.map((harness) => {
-    const configPath = getConfigPath(harness, homeDir);
+  return readAllSettings(targets, homeDir).map(({ harness, configPath, settings }) => {
     const skipped = (why: string): InstallActionResult => {
       return { harness, configPath, changed: false, dryRun, message: `Skipped ${harness}: ${why}.` };
     };
     if (!fs.existsSync(configPath)) return skipped(`${configPath} does not exist`);
 
-    const settings = readSettings(configPath);
     const nothing = SETTINGS_FORMATS[harness].remove(settings);
     if (nothing) return skipped(`${nothing.missing} in ${configPath}`);
     if (!dryRun) writeSettings(configPath, settings);

@@ -1,8 +1,12 @@
 import { createInterface } from "node:readline/promises";
 import type { InstallActionResult } from "../installer.ts";
-import { installHooks, modeFromAnswer, uninstallHooks } from "../installer.ts";
+import { installHooks, modeFromAnswer, SettingsError, uninstallHooks } from "../installer.ts";
 import type { EnforcementMode } from "../types.ts";
-import { flagValue, parseMode, parseTargets, UsageError } from "./arguments.ts";
+import { flagValue, parseMode, parseTargets, rejectUnknownArguments, UsageError } from "./arguments.ts";
+
+const USAGE = `Usage:
+  safe-chain-guard install (--antigravity | --claude | --codex | --all) [--mode hybrid|safe|strict] [--dry-run]
+  safe-chain-guard uninstall (--antigravity | --claude | --codex | --all) [--dry-run]`;
 
 const MODE_QUESTION =
   "When should safe-chain-guard ask you before an install?\n" +
@@ -38,17 +42,35 @@ async function chooseMode(args: string[], dryRun: boolean): Promise<EnforcementM
   return canAsk ? askMode() : undefined;
 }
 
-function printMessages(results: InstallActionResult[]): void {
-  for (const { message } of results) console.log(message);
+/** Makes the change and prints what was done. */
+function report(change: () => InstallActionResult[]): void {
+  try {
+    for (const { message } of change()) console.log(message);
+  } catch (error) {
+    throw error instanceof SettingsError ? new UsageError(error.message) : error;
+  }
 }
 
+const asksForHelp = (args: string[]): boolean => args.includes("--help") || args.includes("-h");
+
 export async function runInstallCommand(args: string[], cliPath: string): Promise<void> {
+  if (asksForHelp(args)) {
+    console.log(USAGE);
+    return;
+  }
+  rejectUnknownArguments(args);
   const targets = parseTargets(args);
   const dryRun = args.includes("--dry-run");
   const mode = await chooseMode(args, dryRun);
-  printMessages(installHooks({ targets, cliPath, mode, dryRun }));
+  report(() => installHooks({ targets, cliPath, mode, dryRun }));
 }
 
 export function runUninstallCommand(args: string[]): void {
-  printMessages(uninstallHooks(parseTargets(args), undefined, args.includes("--dry-run")));
+  if (asksForHelp(args)) {
+    console.log(USAGE);
+    return;
+  }
+  rejectUnknownArguments(args);
+  const targets = parseTargets(args);
+  report(() => uninstallHooks(targets, undefined, args.includes("--dry-run")));
 }

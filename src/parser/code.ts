@@ -1,26 +1,61 @@
 /** Reads code in other languages, as far as needed to see installs and changed files. */
-import { MANAGER_NAMES } from "./names.ts";
+import { ALL_PACKAGE_MANAGERS, detectSubcommand } from "../tools.ts";
+import { MANAGER_NAMES, normalizeExecutableName } from "./names.ts";
 
-const ENDS_WITH_MANAGER = new RegExp(String.raw`(?:^|[^\w-])(?:${MANAGER_NAMES})$`, "i");
-const STARTS_WITH_INSTALL =
-  /^(?:install|i|add|ci|exec|x|dlx|update|upgrade|download|sync|create|run)(?![\w-])/i;
+/** What starts another program. Code that only writes or replaces the text `npm install` has none of it. */
+const STARTS_PROGRAM = [
+  /subprocess|child_process|Open3|Deno\.Command|shell ?script|%x\W|\bqx\W/i,
+  /(?:system|popen|proc_open|exec|spawn|passthru|\brun)\w{0,20}(?:\s*\(|\s+["'`]|\s+qw)/i,
+  // Ruby, Perl and PHP run what is between backticks
+  new RegExp(String.raw`(?:^|[=;($]|\bputs)[ \t]*\`[^\`\n]*\b(?:${MANAGER_NAMES})\s`, "im"),
+];
 
-/** `npm install` inside source code, also as `'npm', ['--silent', 'install'`. */
+/** `import pip; pip.main(['install', 'x'])` */
+const CALLS_PIP = /\bpip\.(?:main|_internal)\b|\bfrom\s+pip\b|run_module\W+pip\b/;
+const PIP_INSTALLS = /["'](?:install|download|wheel)["']/;
+
+/** `yarn` alone installs the project: `subprocess.run(['yarn'])`. */
+const YARN_ALONE = /["'`]yarn["'`]\s*[\])]/;
+
+/** How many words after `npm` can belong to it: `'npm', '--prefix', 'web', 'install'`. */
+const WORDS_OF_A_CALL = 20;
+
+/** Whether source code starts an install. Text about installs is no reason to stop it. */
 export function codeRunsInstall(code: string): boolean {
-  let afterManager = false;
-  for (const word of code.split(/["'\s,[\](]+/)) {
-    if (afterManager && STARTS_WITH_INSTALL.test(word)) return true;
-    const isOption: boolean = afterManager && word.startsWith("-");
-    afterManager = isOption || ENDS_WITH_MANAGER.test(word);
-  }
-  return false;
+  if (CALLS_PIP.test(code) && PIP_INSTALLS.test(code)) return true;
+  if (!STARTS_PROGRAM.some((start) => start.test(code))) return false;
+  return YARN_ALONE.test(code) || code.split(/[);&|]+/).some(namesInstall);
 }
 
+function namesInstall(call: string): boolean {
+  const words = call.split(/["'`\s,[\](){}]+/).filter(Boolean);
+  return words.some((word, at) => {
+    const tool = normalizeExecutableName(word);
+    if (tool === "corepack") return true;
+    if (!ALL_PACKAGE_MANAGERS.has(tool)) return false;
+    return detectSubcommand(tool, words.slice(at + 1, at + WORDS_OF_A_CALL), true) !== null;
+  });
+}
+
+/** Functions that change files, by the beginning of their name: `rmSync(`, `write_text(`. */
+const CHANGING_FUNCTIONS = `write createWrite outputFile outputJson appendFile file_put_contents urlretrieve touch
+  truncate delete remove unlink rm rename move mv cp copy2 copy_ copyfile copytree link symlink hardlink
+  chmod chown`;
+/** The same as programs: `os.system("rm x")`, `run(["rm", x])`. */
+const CHANGING_PROGRAMS = "rm mv cp ln tee dd truncate unlink rename chmod";
+
+const oneOf = (names: string): string => `(?:${names.split(/\s+/).join("|")})`;
+
 const FILE_CHANGES = [
-  // `f.write(`, `os.remove(`, `fs.rmSync(`, but not `d.copy(` and `list.append(`
-  /(?<!std(?:out|err)\.)\b(?:write|unlink|rename|remove|rm|append\w|truncate|delete|copy\w)\w*\s*\(/i,
-  /\b(?:unlink|rename|rm|mv|cp|tee)\s/, // `os.system("rm x")`
-  /,\s*(?:mode\s*=\s*)?["'](?:[wax]b?\+?|r\+)["']/, // `open(f, 'w')`
+  new RegExp(String.raw`(?<!std(?:out|err)\.)\b${oneOf(CHANGING_FUNCTIONS)}\w*\s*\(`, "i"),
+  new RegExp(String.raw`(?:["'\`;&|.]|\bsudo)\s*${oneOf(CHANGING_PROGRAMS)}["'\s]`),
+  /\bcopy\s*\(\s*[^\s)]/, // but not `d.copy()`
+  /\b(?:os|Path\([^()]*\))\.replace\s*\(/, // but not `text.replace(`
+  // `open(f, 'w')`, `p.open('w')`, `open(f, mode='wt')`, and `open(F, '>', $f)` in Perl
+  /(?:,|\bopen\w*\s*\()\s*(?:mode\s*=\s*)?["'](?:(?:[wax][bt+]*|r[bt]*\+[bt]*)["']|\+?>)/,
+  /\binplace\s*=|\bO_(?:WRONLY|RDWR)\b/,
+  /\bsed["'\s,]+-\w*i/,
+  /(?<![-=<>])>{1,2}\s*[~/.$]/, // `os.system("echo x > ~/.npmrc")`
 ];
 
 export function codeChangesFiles(code: string): boolean {

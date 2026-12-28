@@ -62,7 +62,8 @@ async function load(folder) {
 function readCorpus() {
   const found = new Set();
   const folder = path.join(root, "test");
-  for (const name of fs.readdirSync(folder).filter((f) => f.endsWith(".test.ts"))) {
+  const files = fs.readdirSync(folder, { recursive: true }).filter((name) => name.endsWith(".ts"));
+  for (const name of files) {
     const source = ts.createSourceFile(
       name,
       fs.readFileSync(path.join(folder, name), "utf8"),

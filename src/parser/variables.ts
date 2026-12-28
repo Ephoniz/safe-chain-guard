@@ -19,6 +19,8 @@ export class Variables {
 
   /** Every value that a variable got, by its name in lower case. */
   private readonly values = new Map<string, Set<string>>();
+  /** The variable of `$f in @`: its list is in the next segment, `("a", "b")`. */
+  private waiting: string[] = [];
   private readonly budget: WorkBudget;
 
   constructor(budget: WorkBudget) {
@@ -36,9 +38,27 @@ export class Variables {
     // Thousands of variables can share one long value: read it once
     const values = new Set(assignments.map((assignment) => assignment.value));
     this.holdsManager ||= [...values].some((value) => mentionsPackageManager(value));
-    for (const { name, value } of findValues(call)) {
+    for (const { name, value } of inBash(call)) this.add([name], [value]);
+    this.noteList(call);
+  }
+
+  /** The same, word by word, and with loops: in `$f = Get-Item x` and `for f in x y`, f can be x. */
+  private noteList(call: ProgramCall): void {
+    const { names, words } = findList(call);
+    const isOnlyList = words.slice(0, -1).every((word) => word.endsWith(","));
+    const waited = call.segment.precedingOperator === "(" && isOnlyList ? this.waiting : [];
+    this.waiting = /^@?$/.test(words.at(-1) ?? "") ? names : [];
+    this.add([...names, ...waited], words.flatMap((word) => [word, ...word.split(",")]).filter(Boolean));
+  }
+
+  private add(names: string[], values: string[]): void {
+    // `$a = $b = $c = x y z` gives every word to every variable
+    this.budget.spend((names.length * values.length) / 50);
+    for (const name of names) {
       const key = name.replace(/^env:/i, "").toLowerCase();
-      this.values.set(key, (this.values.get(key) ?? new Set()).add(value));
+      const known = this.values.get(key) ?? new Set();
+      for (const value of values) known.add(value);
+      this.values.set(key, known);
     }
   }
 
@@ -87,15 +107,12 @@ function inBash({ env, name, argTexts }: ProgramCall): Assignment[] {
   return [...env, ...setters.filter((assignment) => assignment !== null)];
 }
 
-/** The same, word by word, and with loops: in `$f = Get-Item x` and `for f in x y`, f can be x. */
-function findValues(call: ProgramCall): Assignment[] {
-  const { segment, name, program, argTexts } = call;
-  const words = segment.words.map((word) => word.text.replace(/,$/, ""));
-  const found = [...inBash(call), ...segment.assigns.flatMap((variable) => valuesOf(variable, words))];
-  if (name === "for") found.push(...valuesOf(argTexts[0] ?? "", argTexts.slice(2)));
+/** The variables that can be any of these words. */
+function findList({ segment, name, program, argTexts }: ProgramCall): { names: string[]; words: string[] } {
+  if (name === "for") return { names: [argTexts[0] ?? ""], words: argTexts.slice(2) };
   // `foreach ($f in x, y)`: the lexer gives the part in parentheses as a call of `$f`
-  if (/^in$/i.test(argTexts[0] ?? "")) found.push(...valuesOf(program?.text.slice(1) ?? "", words.slice(2)));
-  return found;
+  if (/^in$/i.test(argTexts[0] ?? "")) {
+    return { names: [program?.text.slice(1) ?? ""], words: argTexts.slice(1) };
+  }
+  return { names: [...new Set(segment.assigns)], words: segment.words.map((word) => word.text) };
 }
-
-const valuesOf = (name: string, values: string[]): Assignment[] => values.map((value) => ({ name, value }));

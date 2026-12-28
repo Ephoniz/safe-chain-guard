@@ -67,12 +67,18 @@ function readFilePaths(args: Fields): string[] {
 /** `CommandLine` is Antigravity's name for it. */
 export const COMMAND_FIELDS = ["CommandLine", "command", "cmd"];
 
+/** Only text can be checked. The hook denies the call when this throws. */
+function readCommand(value: unknown): string[] {
+  if (typeof value === "object" && value !== null) throw new Error("the command of this call is not text.");
+  return isFilledText(value) ? [value] : [];
+}
+
 /** All of them: nobody tells us which one the tool reads, so a harmless one must not hide another. */
 function readCommands(args: Fields): string[] {
-  // Batch tools: `{ commands: ["npm test", { command: "npm run lint" }] }`
-  const batch = Array.isArray(args.commands) ? args.commands : [];
-  const inBatch = batch.map((item) => (isRecord(item) ? item.command : item));
-  return [...new Set([...textsIn(args, COMMAND_FIELDS), ...inBatch].filter(isFilledText))];
+  // Batch tools: `{ commands: ["npm test", { command: "npm run lint" }] }`, or only one text
+  const batch = [args.commands].flat().map((item) => (isRecord(item) ? item : { command: item }));
+  const calls: Fields[] = [args, ...batch];
+  return [...new Set(calls.flatMap((call) => COMMAND_FIELDS.flatMap((name) => readCommand(call[name]))))];
 }
 
 const readCwd = (value: unknown): string | undefined => (isFilledText(value) ? value.trim() : undefined);
@@ -89,7 +95,8 @@ function readAntigravityCall(payload: Fields): ParsedHookInput {
     command: commands[0] ?? null,
     filePaths: readFilePaths(args),
     cwd: readCwd(args.Cwd ?? args.cwd) ?? readCwd(payload.cwd),
-    rawArgs: args,
+    // The hook knows a batch by its list, and does not rewrite the commands in it
+    rawArgs: typeof args.commands === "string" ? { ...args, commands: [args.commands] } : args,
   };
 }
 
@@ -102,27 +109,21 @@ function sentByCodex(payload: Fields): boolean {
   );
 }
 
-/** Codex sends the patch of `apply_patch` in `command`, the same field as a shell command. */
-function isPatchCall(toolName: string, args: Fields): boolean {
-  return (
-    toolName === "apply_patch" ||
-    (typeof args.command === "string" && /^\s*\*\*\* Begin Patch/.test(args.command))
-  );
-}
-
 /** `{ tool_name, tool_input: { command }, permission_mode, cwd }` */
 function readClaudeOrCodexCall(payload: Fields, forcedHarness?: HarnessKind): ParsedHookInput {
   const [toolName = ""] = textsIn(payload, ["tool_name", "toolName"]);
-  const args = [payload.tool_input, payload.toolInput].find(isRecord) ?? {};
-  // An input that is only text can only be a patch
-  const barePatch = typeof payload.tool_input === "string" ? payload.tool_input : null;
-  const commands = barePatch !== null || isPatchCall(toolName, args) ? [] : readCommands(args);
+  const input = [payload.tool_input, payload.toolInput].find(
+    (value) => isRecord(value) || isFilledText(value),
+  );
+  const args: Fields = isRecord(input) ? input : { command: input };
+  // Codex sends the patch of this tool in `command`, the same field as a shell command
+  const commands = toolName === "apply_patch" ? [] : readCommands(args);
   return {
     harness: forcedHarness ?? (sentByCodex(payload) ? "codex" : "claude"),
     toolName,
     commands,
     command: commands[0] ?? null,
-    filePaths: barePatch === null ? readFilePaths(args) : pathsInPatch(barePatch),
+    filePaths: readFilePaths(args),
     ...(typeof payload.permission_mode === "string" && { permissionMode: payload.permission_mode }),
     cwd: readCwd(payload.cwd),
     rawToolInput: args,

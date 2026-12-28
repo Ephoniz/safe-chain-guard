@@ -22,7 +22,7 @@ test("every field that can carry a command, a path or a mode is read", () => {
     }).commands,
     ["npm i x", "npm i y"],
   );
-  assert.deepEqual(agy({ commands: "npm i x" }).commands, []);
+  assert.deepEqual(agy({ commands: "npm i x" }).commands, ["npm i x"]);
 
   // Other spellings of the same fields
   const camel = parseHookInput({ toolName: "Bash", toolInput: { command: "npm i x" } }, "claude");
@@ -102,15 +102,14 @@ test("every field that names a file is read", () => {
   assert.deepEqual(files({ input: "a.ts", patch: 7 }), []);
   assert.deepEqual(files({ command: "echo '*** Move to: a.ts'" }), []);
 
-  // A patch is a file edit, not a command, whatever the tool is called
+  // Only the patch tool takes a patch: a shell runs its text, whatever it starts with
   assert.deepEqual(
     parseHookInput({ tool_name: "apply_patch", tool_input: { command: "npm i x" } }, "codex").commands,
     [],
   );
-  assert.deepEqual(
-    parseHookInput({ tool_name: "Bash", tool_input: { command: patch } }, "codex").commands,
-    [],
-  );
+  assert.deepEqual(parseHookInput({ tool_name: "Bash", tool_input: { command: patch } }, "codex").commands, [
+    patch,
+  ]);
   assert.deepEqual(
     parseHookInput({ tool_name: "Bash", tool_input: { command: "npm i x" } }, "codex").commands,
     ["npm i x"],

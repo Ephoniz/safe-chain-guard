@@ -46,6 +46,18 @@ export function parseTargets(args: string[]): HarnessKind[] {
   return targets;
 }
 
+/** `--dryrun` must not install for real, so everything that `install` and `uninstall` do not know is an error. */
+export function rejectUnknownArguments(args: string[]): void {
+  const known = [...HARNESSES.map((harness) => `--${harness}`), "--all", "--dry-run", "--mode"];
+  const unknown = args.find((arg, at) => {
+    const isModeName = arg.startsWith("--mode=") || (args[at - 1] === "--mode" && !arg.startsWith("-"));
+    return !known.includes(arg) && !isModeName;
+  });
+  if (unknown !== undefined) {
+    throw new UsageError(`Unknown option '${unknown}'. See 'safe-chain-guard --help'.`);
+  }
+}
+
 /** What is left without the flags: the command of `check`. */
 export function positionalArguments(args: string[]): string[] {
   const positional: string[] = [];

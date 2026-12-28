@@ -3,6 +3,8 @@ import type { Word } from "../lexer.ts";
 import { PROTECTED_LABEL } from "../protected.ts";
 import { ALL_PACKAGE_MANAGERS, changesRegistryConfig } from "../tools.ts";
 import { quote } from "./findings.ts";
+import { findPythonTarget } from "./interpreters.ts";
+import { isPythonBinary } from "./names.ts";
 import { type ProgramCall, type StartedCall, startsProgram } from "./program-call.ts";
 import { MAY_NAME_PROTECTED, NOT_SEARCHED, set } from "./programs.ts";
 import { changesFileOfNeighbour, changesProtectedFile } from "./protected-files.ts";
@@ -89,9 +91,11 @@ function replacesProtection({ segment, name, argTexts }: ProgramCall): string | 
   return `Attempted to remove or replace '${target}' via ${quote(segment.raw)}. Ask the user to run it.`;
 }
 
-/** `npm config set registry ...` */
+/** `npm config set registry ...`, `python -m pip config set global.index-url ...` */
 function changesRegistry({ segment, name, argTexts }: ProgramCall): string | null {
-  return ALL_PACKAGE_MANAGERS.has(name) && changesRegistryConfig(name, argTexts)
+  const target = isPythonBinary(name) ? findPythonTarget(argTexts) : null;
+  const [tool, args] = target && "module" in target ? [target.module, target.args] : [name, argTexts];
+  return ALL_PACKAGE_MANAGERS.has(tool) && changesRegistryConfig(tool, args)
     ? `Attempted to modify package registry configuration via ${quote(segment.raw)}.`
     : null;
 }
