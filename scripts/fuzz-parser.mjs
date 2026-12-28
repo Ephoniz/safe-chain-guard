@@ -89,7 +89,7 @@ function judge(shell, command, decision, { ran, files }, again) {
   if (decision.action === "allow" && ran.some(isInstall)) found.push(`silent install  ${where}`);
   if (decision.action === "rewrite" && ran.some((l) => l.startsWith("PLAIN") && isInstall(l)))
     found.push(`missed the shim ${where}`);
-  if (decision.action === "rewrite" && decision.analysis?.isSimpleInstall) {
+  if (decision.action === "rewrite" && decision.analysis?.isPlainInstall) {
     s.auto++;
     if (files.length > 0 || ran.some((l) => !l.startsWith("SHIM"))) found.push(`not only npm    ${where}`);
   }

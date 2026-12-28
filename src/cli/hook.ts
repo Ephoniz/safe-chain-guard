@@ -1,18 +1,12 @@
 import os from "node:os";
 import { formatDenyOutput, formatHookOutput, inferShellFlavor, parseHookInput } from "../harnesses.ts";
-import { detectSafeChainInstall, evaluateCommand, evaluateFileWrite } from "../policy.ts";
-import { ALL_PACKAGE_MANAGERS } from "../tools.ts";
+import { mentionsPackageManager } from "../parser/names.ts";
+import { answerAgent, detectSafeChainInstall, evaluateCommand, evaluateFileWrite } from "../policy.ts";
 import type { HarnessKind, ParsedHookInput, PolicyDecision } from "../types.ts";
 import { parseHarness, parseMode, parseShell } from "./arguments.ts";
 
 /** What the agent reads. Null when the guard has nothing to say about the tool call. */
 type HookOutput = Record<string, unknown> | null;
-
-/** Also with a version at the end: `pip312`. */
-const PACKAGE_MANAGER_NAME = new RegExp(
-  `\\b(?:${[...ALL_PACKAGE_MANAGERS, "safe-chain"].join("|")})\\d*\\b`,
-  "i",
-);
 
 function readStdin(): Promise<string> {
   return new Promise((resolve) => {
@@ -32,12 +26,9 @@ const deny = (harness: HarnessKind, reason: string): HookOutput =>
  */
 function answerBatch(input: ParsedHookInput, evaluate: (command: string) => PolicyDecision): HookOutput {
   for (const command of input.commands) {
-    const { action, reason } = evaluate(command);
-    if (action === "allow") continue;
-    if (action === "deny") {
-      const fallback = "[safe-chain-guard] Blocked command inside batch shell tool.";
-      return formatDenyOutput(input.harness, reason ?? fallback);
-    }
+    const decision = evaluate(command);
+    if (decision.action === "allow") continue;
+    if (decision.action === "deny") return formatDenyOutput(input.harness, decision.reason);
     return deny(
       input.harness,
       `Blocked package install inside batch shell tool ('${command}'): ` +
@@ -49,26 +40,27 @@ function answerBatch(input: ParsedHookInput, evaluate: (command: string) => Poli
 
 function answerToolCall(input: ParsedHookInput, args: string[], guardRootDir: string): HookOutput {
   const homeDir = os.homedir();
+  const mode = parseMode(args);
   const context = { guardRootDir, nodeExecPath: process.execPath, homeDir, cwd: input.cwd };
   const [firstCommand] = input.commands;
 
   // A tool can change a file and run a command in one call: neither may hide the other
   if (input.filePaths.length > 0) {
     const decision = evaluateFileWrite(input.filePaths, context);
-    if (decision.action === "deny" || firstCommand === undefined) return formatHookOutput(input, decision);
+    if (decision.action === "deny") return formatDenyOutput(input.harness, decision.reason);
   } else if (input.toolName === "apply_patch") {
     return deny(input.harness, "Denied: could not read any file path from this patch.");
   }
   if (firstCommand === undefined) return null;
 
-  const mode = parseMode(args);
   const shell = parseShell(args) ?? inferShellFlavor(input.harness, process.platform, input.toolName);
   const safeChainInfo = detectSafeChainInstall(homeDir, process.platform);
   const evaluate = (command: string): PolicyDecision =>
     evaluateCommand(command, { mode, shell, safeChainInfo, ...context });
 
   const isBatch = input.commands.length > 1 || Array.isArray(input.rawArgs?.commands);
-  return isBatch ? answerBatch(input, evaluate) : formatHookOutput(input, evaluate(firstCommand), mode);
+  if (isBatch) return answerBatch(input, evaluate);
+  return formatHookOutput(input, answerAgent(input, evaluate(firstCommand), mode));
 }
 
 /** The answer to a tool call, given as the JSON text that the agent sends. */
@@ -79,7 +71,7 @@ export function answerPayload(rawPayload: string, args: string[], guardRootDir: 
     payload = JSON.parse(rawPayload);
   } catch {
     // Not a tool call that we can read. Silence lets it run, so be careful when it is about packages
-    if (!PACKAGE_MANAGER_NAME.test(rawPayload)) return null;
+    if (!mentionsPackageManager(rawPayload) && !/safe-chain/i.test(rawPayload)) return null;
     return deny(
       harness ?? "claude",
       "Denied: malformed PreToolUse JSON payload referencing a package manager.",

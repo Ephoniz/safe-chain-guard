@@ -13,8 +13,10 @@ export interface PathContext {
   nodeExecPath?: string;
 }
 
-export function defaultPathContext(overrides: Partial<PathContext> = {}): PathContext {
-  return { platform: process.platform, homeDir: os.homedir(), ...overrides };
+/** Without a platform or a home folder, the ones of this computer. */
+export function withThisComputer<T extends Partial<PathContext>>(context: T): T & PathContext {
+  const { platform = process.platform, homeDir = os.homedir() } = context;
+  return { ...context, platform, homeDir };
 }
 
 /** The path functions of a platform, which may not be the one we run on. */

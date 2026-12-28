@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { formatHookOutput, inferShellFlavor, parseHookInput } from "../../src/harnesses.ts";
-import { evaluateCommand } from "../../src/policy.ts";
+import { answerAgent, evaluateCommand } from "../../src/policy.ts";
 import type { EnforcementMode, HarnessKind, PolicyDecision, PolicyOptions } from "../../src/types.ts";
 import { LINUX } from "./computers.ts";
 
@@ -40,7 +40,7 @@ function payloadOf(command: string, { agent, tool = "Bash", permissionMode }: To
 export function answerTo(decision: PolicyDecision, command: string, call: ToolCall = {}): Answer {
   const input = parseHookInput(payloadOf(command, call), call.agent ?? "claude");
   assert.deepEqual(input.commands, [command], "the hook reads the command as it was sent");
-  const output = formatHookOutput(input, decision, call.mode);
+  const output = formatHookOutput(input, answerAgent(input, decision, call.mode));
   if (output === null) return { decision: "pass" };
   if (call.agent === "antigravity") {
     const { decision: answer, reason, overwrite } = output as unknown as Answer & { overwrite?: Fields };

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { findNonRegistrySource, isSimpleInstall } from "../../src/tools.ts";
+import { findNonRegistrySource, hasPlainArguments } from "../../src/tools.ts";
 import { words } from "../support/lists.ts";
 
 /** Plain installs: Safe Chain can check all of them, so they may run without anyone looking. */
@@ -19,11 +19,11 @@ test("exactly these installs count as plain", () => {
   };
   for (const [tool, lines] of Object.entries(yes))
     assert.deepEqual(
-      lines.split("|").filter((l) => !isSimpleInstall(tool, l.split(" "))),
+      lines.split("|").filter((l) => !hasPlainArguments(tool, l.split(" "))),
       [],
       tool,
     );
-  assert.equal(isSimpleInstall("yarn", []), true);
+  assert.equal(hasPlainArguments("yarn", []), true);
 
   const no: Record<string, string> = {
     npm: "test|exec x|create x|install ./x|install ../x|install /x|install x/y|install x.tgz|install x.tar|install x.gz|install https://h/x|install git+ssh://h/x|install file:x|install --prefix /x|install --brand-new x|-D install x|install x@npm:y|install x@file:y|install -- x|install",
@@ -36,13 +36,13 @@ test("exactly these installs count as plain", () => {
   no.npm = no.npm!.replace(/\|install$/, "");
   for (const [tool, lines] of Object.entries(no))
     assert.deepEqual(
-      lines.split("|").filter((l) => isSimpleInstall(tool, l.split(" "))),
+      lines.split("|").filter((l) => hasPlainArguments(tool, l.split(" "))),
       [],
       tool,
     );
   for (const tool of ["npm", "pnpm", "bun", "pip", "uv", "poetry", "pdm"])
-    assert.equal(isSimpleInstall(tool, []), false, tool);
-  assert.equal(isSimpleInstall("npm", ["install", "-r"]), true); // only Python tools read a file after -r
+    assert.equal(hasPlainArguments(tool, []), false, tool);
+  assert.equal(hasPlainArguments("npm", ["install", "-r"]), true); // only Python tools read a file after -r
 });
 
 test("options that a plain install may have, for each family of tools", () => {
@@ -54,7 +54,7 @@ test("options that a plain install may have, for each family of tools", () => {
     --include=peer --upgrade --user --pre --no-cache-dir --no-deps --break-system-packages --all-extras
     --no-dev --no-interaction --no-root --without=docs --with=docs,test --extra=pg --group=dev`);
   const refused = (tool: string, list: string[]): string[] =>
-    list.filter((option) => !isSimpleInstall(tool, ["install", option, "x"]));
+    list.filter((option) => !hasPlainArguments(tool, ["install", option, "x"]));
   assert.deepEqual(refused("npm", [...options, "-g", "-f", "-w", "-W"]), []);
   // For Python tools `-r` needs a file, and these four take a value
   assert.deepEqual(refused("pip", [...options, "-g", "-f", "-w", "-W"]), ["-r", "-g", "-f", "-w", "-W"]);
@@ -65,7 +65,7 @@ test("options that a plain install may have, for each family of tools", () => {
 test("a file is only a list of packages where the tool reads it as one", () => {
   const isPlain = (line: string): boolean => {
     const [tool = "", ...args] = line.split(" ");
-    return isSimpleInstall(tool, args);
+    return hasPlainArguments(tool, args);
   };
   for (const line of [
     "pip install sync docs/a.txt",

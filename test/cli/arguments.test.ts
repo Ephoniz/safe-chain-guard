@@ -35,7 +35,7 @@ const NO_GUARD_VARIABLES = { SAFE_CHAIN_GUARD_MODE: undefined, SAFE_CHAIN_GUARD_
 
 test("modes, agents and shells are read from the flags, or else from the variables", () => {
   withEnv(NO_GUARD_VARIABLES, () => {
-    const modes = { "": "hybrid", safe: "safe", STRICT: "strict", hybrid: "hybrid", saef: "hybrid" };
+    const modes = { "": "hybrid", safe: "safe", STRICT: "strict", hybrid: "hybrid", strcit: "safe" };
     for (const [name, mode] of Object.entries(modes)) assert.equal(parseMode([`--mode=${name}`]), mode, name);
     process.env.SAFE_CHAIN_GUARD_MODE = "Strict";
     assert.equal(parseMode([]), "strict");

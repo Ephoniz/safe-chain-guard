@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/** The command line. Each subcommand has a file in `cli/`, and `cli/arguments.ts` reads the flags. */
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { UsageError } from "./cli/arguments.ts";

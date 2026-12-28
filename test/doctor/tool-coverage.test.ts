@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { readAgentHooks } from "../../src/doctor/hook-settings.ts";
 import { covers } from "../../src/doctor/matchers.ts";
-import { findUncoveredClaudeTools, runDoctor } from "../../src/doctor.ts";
+import { checkToolCoverage } from "../../src/doctor/tool-coverage.ts";
+import { runDoctor } from "../../src/doctor.ts";
 import { getConfigPath, installHooks } from "../../src/installer.ts";
 import type { DoctorCheckResult, DoctorReport, HarnessKind } from "../../src/types.ts";
 import { AGENTS } from "../support/agents.ts";
@@ -169,6 +171,9 @@ test("the matcher of the Claude Code hook must cover every shell tool", () => {
   });
 });
 
+const coverageOf = (home: string): string[] =>
+  checkToolCoverage(readAgentHooks("claude", home)).map(({ summary }) => summary);
+
 test("the matcher of another program does not cover our hook", () => {
   withTempFolder((home) => {
     installGuard(home, "linux", ["claude"]);
@@ -178,7 +183,7 @@ test("the matcher of another program does not cover our hook", () => {
     const theirs = { matcher: "PowerShell|Monitor", hooks: [{ command: "my-linter" }, null] };
     const PreToolUse = [...settings.hooks.PreToolUse, theirs, null, { matcher: "Monitor" }];
     fs.writeFileSync(file, JSON.stringify({ hooks: { PreToolUse } }));
-    assert.deepEqual(findUncoveredClaudeTools(home), ["PowerShell", "Monitor"]);
+    assert.deepEqual(coverageOf(home), ["Hook does not run for: PowerShell, Monitor"]);
   });
 });
 
@@ -189,13 +194,13 @@ test("installing again repairs a matcher that misses a tool", () => {
     installHooks({ targets: ["claude"], cliPath, homeDir: home });
     const config = JSON.parse(fs.readFileSync(file, "utf8"));
     const [shellGroup] = config.hooks.PreToolUse;
-    assert.deepEqual(findUncoveredClaudeTools(home), []);
+    assert.deepEqual(coverageOf(home), []);
 
     shellGroup.matcher = "Bash";
     fs.writeFileSync(file, JSON.stringify(config));
-    assert.deepEqual(findUncoveredClaudeTools(home), ["PowerShell", "Monitor"]);
+    assert.deepEqual(coverageOf(home), ["Hook does not run for: PowerShell, Monitor"]);
 
     installHooks({ targets: ["claude"], cliPath, homeDir: home });
-    assert.deepEqual(findUncoveredClaudeTools(home), []);
+    assert.deepEqual(coverageOf(home), []);
   });
 });

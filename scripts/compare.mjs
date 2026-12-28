@@ -309,7 +309,6 @@ function question(corpus, index) {
           homeDir: setup.homeDir,
           cwd: setup.cwd,
         }),
-      "parser.names": (m) => [m.parser.normalizeExecutableName(text), m.parser.extractRawBinaryName(text)],
       "policy.evaluateCommand": (m) => m.policy.evaluateCommand(text, setup),
       "policy.evaluateFileWrite": (m) => m.policy.evaluateFileWrite([text, other], setup),
       "policy.wrapped": (m) => {
@@ -326,7 +325,7 @@ function question(corpus, index) {
         m.tools.subcommandIndex(tool, words),
         m.tools.findUnsafeInstallFlag(tool, words),
         m.tools.changesRegistryConfig(tool, words),
-        m.tools.isSimpleInstall(tool, words),
+        m.tools.hasPlainArguments(tool, words),
         m.tools.findNonRegistrySource(words),
         m.tools.isHelpOrVersionOnly(words),
         m.tools.isUnsafeInstallVariable(words[0] ?? "", words[1] ?? ""),
@@ -334,7 +333,7 @@ function question(corpus, index) {
       harnesses: (m) => {
         const parsed = m.harnesses.parseHookInput(data, harness);
         const decision = m.policy.evaluateCommand(parsed.command ?? text, setup);
-        return [parsed, m.harnesses.formatHookOutput(parsed, decision, mode)];
+        return [parsed, m.harnesses.formatHookOutput(parsed, m.policy.answerAgent(parsed, decision, mode))];
       },
       installer: (m) => [m.installer.isGuardHookCommand(text), m.installer.quotePathArg(text)],
     },
@@ -362,8 +361,8 @@ function* wordQuestions(corpus) {
               m.tools.detectSubcommand(tool, args),
               m.tools.detectSubcommand(tool, args, true),
               m.tools.subcommandIndex(tool, args),
-              m.tools.isSimpleInstall(tool, args),
-              m.tools.isSimpleInstall(tool, ["install", word, "x"]),
+              m.tools.hasPlainArguments(tool, args),
+              m.tools.hasPlainArguments(tool, ["install", word, "x"]),
               m.tools.findUnsafeInstallFlag(tool, args),
               m.tools.changesRegistryConfig(tool, ["config", "set", ...args]),
             ]),
@@ -414,6 +413,9 @@ function compare({ text, ask }) {
     time.before += middle - start;
     time.after += performance.now() - middle;
     answers++;
+    if (old === now && / is not a function/.test(now)) {
+      throw new Error(`"${name}" asks for a function that neither version has. Update this script: ${now}`);
+    }
     if (old !== now) differences.push({ name, text, old, now });
   }
 }

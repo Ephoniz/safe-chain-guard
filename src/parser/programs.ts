@@ -5,14 +5,11 @@
  * | List                 | What it means for the arguments                                                |
  * | -------------------- | ------------------------------------------------------------------------------ |
  * | `NOT_SEARCHED`       | Only text: `git commit -m "npm install"` is no install                         |
- * | `RUN_ARGUMENTS`      | One of them is the program: `timeout 5 $p install x` can be an install         |
- * | `NAME_IS_ENOUGH`     | The name of a package manager alone is refused: `xargs npm`, `alias x=npm`     |
  * | `MAY_NAME_PROTECTED` | They may name a protected file, unless `writing-forms.ts` says that it changes |
  * | `CHANGE_FILES`       | The files they name are changed: also the guard's own, and in `timeout 5 rm x` |
  * | `CHANGE_FOLDERS`     | A folder with something protected in it counts too: `rm -r ~`                  |
  *
- * A program can be in several lists. `env`, `nice` and other programs that only start the next one are
- * seen through: see `program-call.ts`.
+ * A program can be in several lists. The ones that start another program are in `launchers.ts`.
  */
 import type { Dialect } from "../lexer.ts";
 
@@ -35,16 +32,6 @@ export const KEYWORDS: Record<Dialect, ReadonlySet<string>> = {
   cmd: set("do else call"),
 };
 
-export const NAME_IS_ENOUGH = set(`
-  xargs parallel start-process saps start invoke-command icm call su script find set-alias sal new-alias
-  nal alias trap watch
-`);
-export const ALIAS_MAKERS = set("set-alias sal new-alias nal alias");
-
-export const RUN_ARGUMENTS = set(
-  "exec setsid coproc flock xargs parallel builtin timeout chroot unshare systemd-run caffeinate",
-);
-
 /** `export A=1`: they set the variables named in their arguments. */
 export const VARIABLE_SETTERS = set("export declare typeset readonly local set setx env");
 /** `Set-Item env:A 1`: the same through a PowerShell drive. */
@@ -53,29 +40,42 @@ export const ITEM_SETTERS = set("set-item si new-item ni set-variable sv");
 /** Directory changes allowed next to an install. */
 export const NAVIGATION = set("cd chdir set-location sl pushd push-location");
 
-/** Read-only output filters allowed after `|` where a person confirms the command. */
-export const OUTPUT_FILTERS = set(
-  "tail head cat select-object select out-string measure-object wc more grep out-null",
-);
+/** Filters that take one pattern to look for. */
+export const PATTERN_FILTERS = set("grep select-string sls findstr");
+/** They only read, so they may follow an install after a `|`. */
+export const OUTPUT_FILTERS: ReadonlySet<string> = new Set([
+  ...PATTERN_FILTERS,
+  ...set("tail head cat select-object select out-string measure-object wc more out-null"),
+]);
 
-/** Programs that print or search, that install something else, or that work on another machine. */
-export const NOT_SEARCHED = set(`
-  echo printf write-host write-output write-verbose grep egrep fgrep rg ag ack git gh glab hub cat bat
-  head tail less more man tldr which where where.exe type get-command gcm hash test [ [[ jq yq ls dir ll
-  tree stat file wc diff cmp touch mkdir select-string sls get-content gc get-childitem gci get-help
-  docker podman kubectl ssh docker-compose brew apt apt-get dnf yum pacman apk choco winget scoop nix
-  set-content add-content code open sed awk gawk
+/** They print, search or compare. What `sed -i`, `git checkout` and others change is in `writing-forms.ts`. */
+const READERS = set(`
+  echo printf cat bat head tail less more man tldr type nl tac cut strings od hexdump grep egrep fgrep
+  findstr rg ag ack jq yq sed awk gawk sort comm diff cmp wc ls ll dir tree stat file du df basename dirname
+  readlink realpath which where where.exe hash test [ [[ md5sum sha1sum sha256sum shasum cksum write-host
+  write-output write-verbose write-error write-warning write-information throw notify-send get-content gc
+  get-childitem gci get-item gi get-itemproperty get-filehash get-acl get-command gcm get-help select-string
+  sls select-object measure-object compare-object convertfrom-json format-hex test-path resolve-path git gh
+  docker podman code
 `);
 
-export const MAY_NAME_PROTECTED = set(`
-  cat bat head tail less more ls ll dir tree stat file wc diff cmp comm grep egrep fgrep rg ag ack jq yq
-  md5sum sha1sum sha256sum shasum cksum realpath readlink basename dirname du df test [ [[ which where
-  type echo printf export declare typeset local readonly set source . cd chdir pushd popd set-location sl
-  push-location pop-location git gh code get-content gc type get-childitem gci get-item gi
-  get-itemproperty test-path resolve-path select-string sls get-filehash get-acl write-host write-output
-  format-hex docker podman if for while return compare-object convertfrom-json
-  measure-object select-object find sed awk gawk sort safe-chain
-`);
+/** Also programs that install something else, or that work on another machine. */
+export const NOT_SEARCHED: ReadonlySet<string> = new Set([
+  ...READERS,
+  ...set(`
+  glab hub touch mkdir set-content add-content open kubectl ssh docker-compose brew apt apt-get dnf yum
+  pacman apk choco winget scoop nix
+`),
+]);
+
+/** Also words of the shell itself. */
+export const MAY_NAME_PROTECTED: ReadonlySet<string> = new Set([
+  ...READERS,
+  ...set(`
+  export declare typeset local readonly set source . cd chdir pushd popd set-location sl push-location
+  pop-location if for while return find safe-chain
+`),
+]);
 
 /** Programs that move or rename files. */
 export const MOVERS = set("mv move move-item mi ren rename-item rni");

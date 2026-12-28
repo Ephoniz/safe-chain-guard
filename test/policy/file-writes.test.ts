@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { evaluateFileWrite, normalizeTargetFilePath } from "../../src/policy.ts";
+import { evaluateFileWrite } from "../../src/policy.ts";
+import { normalizeForComparison } from "../../src/protected.ts";
 import { WINDOWS } from "../support/computers.ts";
 
 /** The edit tools of the agents may not write to a protected file, whatever name they use for it. */
@@ -44,7 +45,7 @@ test("the home folder, the project and the odd names of Windows are read as the 
     assert.equal(evaluateFileWrite([file], { homeDir: home, platform: "win32" }).action, "deny", file);
 });
 
-test("other spellings of a protected file, and files on other computers, are denied", () => {
+test("other spellings of a protected file are denied", () => {
   const winWrite = (p: string, cwd = "D:\\work"): string =>
     evaluateFileWrite([p], { ...WINDOWS, cwd }).action;
   for (const p of [
@@ -52,9 +53,6 @@ test("other spellings of a protected file, and files on other computers, are den
     "C:\\Users\\Pam\\.claude::$INDEX_ALLOCATION\\settings.json",
     "C:\\Users\\Pam\\.codex\\hooks.json::$DATA",
     "C:\\Users\\Pam\\x\\...\\..\\..\\.safe-chain\\shims\\npm.cmd",
-    "\\\\attacker.example\\share\\notes.md",
-    "\\\\localhost\\C$\\Users\\Pam\\.safe-chain\\shims\\npm.cmd",
-    "\\\\?\\UNC\\attacker.example\\share\\x",
     "/c/Users/Pam/.codex/hooks.json",
     "C:\\USERS\\pam\\.CODEX\\config.toml",
     "d:\\npm\\guard\\dist\\cli.js",
@@ -69,7 +67,7 @@ test("other spellings of a protected file, and files on other computers, are den
   );
 
   assert.equal(
-    normalizeTargetFilePath("/Work/.claude/\u017Fettings.json", "/home/pam", "/", "darwin"),
+    normalizeForComparison("/Work/.claude/\u017Fettings.json", "darwin"),
     "/work/.claude/settings.json",
   );
   for (const p of ["bunfig.toml", "sub/.npmrc", ".codex/config.toml", ".aikido", "~/.aikido/config.json"]) {

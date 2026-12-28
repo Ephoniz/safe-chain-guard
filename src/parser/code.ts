@@ -66,26 +66,3 @@ export function codeChangesFiles(code: string): boolean {
 export function joinPaths(code: string): string {
   return code.replace(/["'`]\s*[,+/]\s*["'`]/g, "/");
 }
-
-/** The files in `print > "file"`. Undefined for a name that comes from a variable: `print > f`. */
-export function filesWrittenByAwk(code: string): Array<string | undefined> {
-  const strings: string[] = [];
-  // With only a number between the quotes, every `>` that is left is an operator
-  const numbered = code.replace(
-    /"((?:[^"\\]|\\[\s\S])*)"/g,
-    (_string, text: string) => `"${strings.push(text) - 1}"`,
-  );
-  return numbered.split(/[;}\n]/).flatMap((statement) => {
-    // Before `print`, `$1 > 3` compares
-    const [, target] = /^print[^>]*>>?\s*(.*)$/s.exec(statement.replace(/^.*?(?=\bprint)/s, "")) ?? [];
-    return target === undefined ? [] : [strings[Number(/^"(\d+)"/.exec(target)?.[1] ?? -1)]];
-  });
-}
-
-/** The files after `w` in a sed script: `w log`, `s/a/b/w log`. Any `w` counts, the rest is a file name. */
-export function filesWrittenBySed(script: string): string[] {
-  return script
-    .split("\n")
-    .flatMap((line) => [...line.matchAll(/w/gi)].map(({ index }) => line.slice(index + 1).trim()))
-    .filter(Boolean);
-}

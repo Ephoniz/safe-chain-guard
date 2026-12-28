@@ -62,7 +62,7 @@ export function subcommandIndex(tool: string, args: string[]): number {
 }
 
 /** Commands that take the name of a program: `npx foo`, `uv tool run foo`. */
-const LAUNCHERS = new Set([
+const RUN_COMMANDS = new Set([
   ...["npx", "pnpx", "bunx", "uvx", "rushx", "pipx run", "uv run", "uv tool run"],
   ...["pnpm dlx", "pnpm exec", "pnpm create", "yarn dlx", "yarn create", "bun x", "bun create"],
 ]);
@@ -86,7 +86,7 @@ export function ownArguments(tool: string, args: string[]): string[] {
     const next = [...commandCandidates(optionsOf, rest)].find((candidate) => candidate.certain);
     if (!next) break;
     const before = args.length - rest.length + next.index;
-    if (LAUNCHERS.has(command)) return args.slice(0, before);
+    if (RUN_COMMANDS.has(command)) return args.slice(0, before);
     command += ` ${next.word}`;
     rest = args.slice(before + 1);
   }
@@ -99,12 +99,6 @@ const INIT_FETCHES_TEMPLATE = set("npm pnpm yarn bun");
 
 /** Commands that need more than a list of words. Each function gets the arguments after the command. */
 type ArgumentReader = (rest: string[], knownOnly: boolean) => string | null;
-
-/** `npm pkg set scripts.postinstall=...` runs at the next install. */
-const npmPkg: ArgumentReader = (rest) => {
-  const sets = firstCandidate("npm", rest)?.word === "set";
-  return sets && rest.some((arg) => /scripts/i.test(arg)) ? "pkg set scripts" : null;
-};
 
 /** `pnpm recursive add x` */
 const pnpmRecursive: ArgumentReader = (rest, knownOnly) => detectSubcommand("pnpm", rest, knownOnly);
@@ -123,7 +117,6 @@ const yarnWorkspaces: ArgumentReader = (rest) => {
 };
 
 const ARGUMENT_READERS: ReadonlyMap<string, ArgumentReader> = new Map([
-  ["npm pkg", npmPkg],
   ["pnpm recursive", pnpmRecursive],
   ["pnpm multi", pnpmRecursive],
   ["pnpm m", pnpmRecursive],

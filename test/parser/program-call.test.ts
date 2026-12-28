@@ -137,8 +137,8 @@ test("words before the program do not hide an install, and decide whether it goe
   expectFinding("install", ["return npm i x"], "powershell");
   expectFinding("mixed", ["else { npm i x }", "try { npm i x }", "finally { npm i x }"], "powershell"); // the braces are not modelled: denied
 
-  assert.equal(analyze("corepack pnpm@9 add x").invocations[0]!.actualBinary, "corepack");
-  assert.equal(analyze("corepack --x yarn add x").invocations[0]!.actualBinary, "corepack");
+  assert.equal(analyze("corepack pnpm@9 add x").invocations[0]!.program, "corepack");
+  assert.equal(analyze("corepack --x yarn add x").invocations[0]!.program, "corepack");
   assert.deepEqual(
     words("use up install prepare hydrate pack").map(
       (s) => analyze(`corepack ${s} x`).invocations[0]?.subcommand,

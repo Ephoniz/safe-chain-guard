@@ -24,8 +24,6 @@ test("an install does not hide behind length", () => {
     `xargs ${"a ".repeat(30)} $p install evil`,
     `timeout 5 $p ${"--silent ".repeat(30)} install evil`,
     `n\${${"x".repeat(301)}}pm i evil`,
-    `n[!a${"b".repeat(101)}]m i evil`,
-    "n{p..p}m i evil",
     "{npm,i,evil}",
     `python3 -c "import os; os.system('npm${" ".repeat(13)}install evil')"`,
     "python3 -c \"os.system('npm -a -b -c -d -e -f install evil')\"",

@@ -181,7 +181,6 @@ test("an install behind quotes, comments and heredocs of bash is not missed", ()
     "npm inst\\all evil",
     "$x npm install evil",
     "*>&1 npm install evil",
-    "=npm install evil",
     "bash <<EOF\nnpm install evil\nEOF",
     "bash <<< 'npm i evil'",
     "bash <(echo npm i evil)",

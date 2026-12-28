@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { formatHookOutput, parseHookInput } from "../../src/harnesses.ts";
-import { evaluateCommand } from "../../src/policy.ts";
+import { answerAgent, evaluateCommand } from "../../src/policy.ts";
 import { AGENTS, askGuard, expectNotApproved, type ToolCall } from "../support/agents.ts";
 import { LINUX, WINDOWS } from "../support/computers.ts";
 
@@ -156,7 +156,7 @@ test("a rewrite sent back unchanged is accepted, as Claude Code's auto mode asks
       { tool_name: "Bash", tool_input: { command, description: "d" }, permission_mode: "auto" },
       "claude",
     );
-    const out = formatHookOutput(input, evaluateCommand(command, LINUX)) as {
+    const out = formatHookOutput(input, answerAgent(input, evaluateCommand(command, LINUX))) as {
       hookSpecificOutput: { updatedInput: Record<string, string> };
     };
     assert.deepEqual(Object.keys(out.hookSpecificOutput), ["hookEventName", "updatedInput"]);

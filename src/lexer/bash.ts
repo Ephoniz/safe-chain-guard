@@ -35,7 +35,6 @@ export const bash: Shell = {
     closeParen,
     brace,
     wildcard,
-    zshCommandPath,
   ],
   finishWord(word) {
     if (hasBraceExpansion(word.raw)) word.glob = true;
@@ -174,14 +173,6 @@ function brace(reader: Reader): boolean {
 function wildcard(reader: Reader): boolean {
   if (!"*?[".includes(reader.char)) return false;
   reader.word.glob = true;
-  reader.take(1);
-  return true;
-}
-
-/** zsh replaces `=npm` with the path of npm. */
-function zshCommandPath(reader: Reader): boolean {
-  if (reader.char !== "=" || reader.inWord || !/[A-Za-z]/.test(reader.next)) return false;
-  reader.word.dynamic = true;
   reader.take(1);
   return true;
 }

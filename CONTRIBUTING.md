@@ -28,7 +28,7 @@ A hook call goes through these files from top to bottom:
 | :--- | :--- |
 | Reads the hook's JSON, prints the answer | `cli.ts`, `cli/`, `harnesses/` (one format per agent) |
 | Decides: allow, deny, ask or rewrite | `policy.ts`, `policy/` |
-| Finds out what the command would do | `parser.ts`, `parser/` |
+| Finds out what the command would do | `parser.ts`, `parser/` (a new program goes in `programs.ts`, or in `launchers.ts` if it starts another one) |
 | Splits the text into words like each shell does | `lexer.ts`, `lexer/` (bash, PowerShell, cmd) |
 | Knows the package managers | `tools/` (start at `managers.ts` to add one) |
 | Knows the protected files | `protected/` (start at `names.ts` to add one) |

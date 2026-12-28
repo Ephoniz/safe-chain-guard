@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { withoutTrailingSlashes } from "../../src/parser/names.ts";
-import { extractRawBinaryName, normalizeExecutableName } from "../../src/parser.ts";
+import { baseName, normalizeExecutableName, withoutTrailingSlashes } from "../../src/parser/names.ts";
 
 test("the name of a program is read without its folder, extension and upper case", () => {
   assert.equal(normalizeExecutableName("/usr/local/bin/npm"), "npm");
@@ -24,7 +23,7 @@ test("the exact name keeps the version, the normalized one is the package manage
     ["@scope", "@scope", "@scope"],
     ["/npm", "npm", "npm"],
   ] as const) {
-    assert.deepEqual([extractRawBinaryName(raw), normalizeExecutableName(raw)], [exact, name], raw);
+    assert.deepEqual([baseName(raw), normalizeExecutableName(raw)], [exact, name], raw);
   }
 });
 

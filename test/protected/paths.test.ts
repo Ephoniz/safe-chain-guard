@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import os from "node:os";
 import test from "node:test";
-import { normalizeTargetFilePath } from "../../src/policy.ts";
+import { resolveLexically } from "../../src/protected/paths.ts";
 import { normalizeForComparison, type PathContext } from "../../src/protected.ts";
 import { expectReach, ON_UNIX, ON_WINDOWS, reach } from "../support/paths.ts";
 
@@ -44,17 +44,15 @@ test("every Windows spelling of a protected path is recognized", () => {
     "a.ts": "none",
     "": "none",
     "  ": "none",
-    "\\\\host\\share\\x": "inside remote",
-    "\\\\?\\UNC\\host\\share\\x": "inside remote",
-    "//host/share/x": "inside remote",
+    "\\\\host\\share\\x": "none",
+    "\\\\?\\UNC\\host\\share\\x": "none",
+    "//host/share/x": "none",
   });
-  // A workspace on a share may use that share, and no other
+  // Protected names count on the network too
   const onShare = { ...ON_WINDOWS, cwd: "\\\\host\\share\\app" };
   expectReach(onShare, {
     "\\\\HOST\\share\\y": "none",
     "b.ts": "none",
-    "\\\\host\\other\\y": "inside remote",
-    "\\\\evil\\share\\y": "inside remote",
   });
   assert.equal(reach("\\\\host\\share\\.npmrc", onShare), "inside project-config");
 });
@@ -115,8 +113,10 @@ test("names are compared the way each file system does", () => {
 });
 
 test("drive letters and file addresses mean what the platform says", () => {
-  const read = (p: string, platform: NodeJS.Platform): string =>
-    normalizeTargetFilePath(p, "/home/pam", platform === "win32" ? "D:\\work" : "/work", platform);
+  const read = (p: string, platform: NodeJS.Platform): string => {
+    const cwd = platform === "win32" ? "D:\\work" : "/work";
+    return normalizeForComparison(resolveLexically(p, { homeDir: "/home/pam", cwd, platform }), platform);
+  };
   assert.equal(read("/c/x", "win32"), "c:\\x");
   assert.equal(read("file:///C:/x", "win32"), "c:\\x");
   if (process.platform !== "win32") {

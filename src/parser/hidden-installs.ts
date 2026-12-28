@@ -4,17 +4,10 @@ import { ALL_PACKAGE_MANAGERS, detectSubcommand } from "../tools.ts";
 import type { CommandFacts } from "./command-facts.ts";
 import { couldBeManager, pointsToInstall } from "./computed-names.ts";
 import { quote } from "./findings.ts";
+import { launcher } from "./launchers.ts";
 import { isComputed, mentionsPackageManager, normalizeExecutableName } from "./names.ts";
-import { readCall, type StartedCall } from "./program-call.ts";
-import {
-  ALIAS_MAKERS,
-  INTERPRETERS,
-  NAME_IS_ENOUGH,
-  NOT_SEARCHED,
-  RUN_ARGUMENTS,
-  SHELLS,
-  set,
-} from "./programs.ts";
+import { findProgramAfter, readCall, type StartedCall } from "./program-call.ts";
+import { INTERPRETERS, NOT_SEARCHED, SHELLS, set } from "./programs.ts";
 
 /** After this many names of package managers in one command, the next one counts as an install. */
 const MANAGERS_READ_WITH_CARE = 40;
@@ -25,7 +18,7 @@ export function findHiddenInstall(words: Word[], facts: CommandFacts): string | 
   let startsFiles = false;
   for (const [at, { text }] of words.entries()) {
     const tool = normalizeExecutableName(text);
-    startsFiles ||= STARTS_FILES.has(tool);
+    startsFiles ||= startsFile(tool);
     let found: string | null;
     if (ALL_PACKAGE_MANAGERS.has(tool) && (startsFiles || !isSourceFile(text))) {
       managers++;
@@ -38,13 +31,11 @@ export function findHiddenInstall(words: Word[], facts: CommandFacts): string | 
   return null;
 }
 
-/** They may run the file that is named after them: `timeout 5 node npm-cli.js`. */
-const STARTS_FILES: ReadonlySet<string> = new Set([
-  ...RUN_ARGUMENTS,
-  ...NAME_IS_ENOUGH,
-  ...INTERPRETERS,
-  ...SHELLS,
-]);
+/** It may run the file that is named after it: `setsid node npm-cli.js`. */
+function startsFile(name: string): boolean {
+  const { runsWords, hidesArguments } = launcher(name);
+  return runsWords || hidesArguments || INTERPRETERS.has(name) || SHELLS.has(name);
+}
 
 /** `eslint src/yarn.js` reads a file, but `npm-cli.js` and `yarn-4.1.0.cjs` are package managers. */
 function isSourceFile(text: string): boolean {
@@ -70,7 +61,7 @@ function findInstallInScript(word: string, facts: CommandFacts): string | null {
     const { name, args, argTexts } = readCall(segment, "bash", facts.folders);
     const subcommand = ALL_PACKAGE_MANAGERS.has(name) ? detectSubcommand(name, argTexts, true) : null;
     if (subcommand) return `${name} ${subcommand}`;
-    const nested = SHELLS.has(name) || RUN_ARGUMENTS.has(name) ? findHiddenInstall(args, facts) : null;
+    const nested = SHELLS.has(name) || launcher(name).runsWords ? findHiddenInstall(args, facts) : null;
     if (nested) return nested;
   }
   return null;
@@ -79,28 +70,30 @@ function findInstallInScript(word: string, facts: CommandFacts): string | null {
 /** Why an unknown program cannot be allowed. Null when nothing points to an install. */
 export function findUnverifiedWrapper(call: StartedCall, facts: CommandFacts): string | null {
   const { name, program, args, segment } = call;
-  if (name === "command") return null;
+  const { runsWords, hidesArguments } = launcher(name);
+  if (name === "command" || startsReader(call)) return null;
   const hidden = findHiddenInstall(NOT_SEARCHED.has(name) ? startedByReader(call) : segment.words, facts);
   if (hidden) {
     return `Unmodeled wrapper '${program.text}' around '${hidden}' cannot be safely verified or rewritten.`;
   }
-  const computed = RUN_ARGUMENTS.has(name) ? findComputedManager(args, facts) : undefined;
+  const computed = runsWords ? findComputedManager(args, facts) : undefined;
   if (computed) {
     return `The program name ${quote(computed.raw)} cannot be verified next to a package install.`;
   }
-  return NAME_IS_ENOUGH.has(name) ? findOpaqueLaunch(call, facts) : null;
+  return hidesArguments ? findOpaqueLaunch(call, facts) : null;
 }
 
-/** Options and subcommands of harmless programs that start the program after them. */
-const STARTERS = new Map([
-  ["git", /^(?:foreach$|run$|-x$|--exec(?:=|$))/],
-  ["nix", /^(?:-c|--command|--run)$/],
-]);
+/** `xargs -0 -n 1 grep npm`: what follows the reader is only text. */
+function startsReader({ name, args }: StartedCall): boolean {
+  const { options } = launcher(name);
+  const at = options ? findProgramAfter(args, 0, options) : null;
+  return at !== null && NOT_SEARCHED.has(normalizeExecutableName(args[at]?.text ?? ""));
+}
 
-/** `git submodule foreach npm install`, `nix develop -c npm install`: the words after the option. */
+/** `git submodule foreach npm install`, `nix develop -c npm install`: the words from the option on. */
 function startedByReader({ name, args }: StartedCall): Word[] {
-  const starter = STARTERS.get(name);
-  const at = args.findIndex((arg) => starter?.test(arg.text));
+  const { startsAfter } = launcher(name);
+  const at = args.findIndex((arg) => startsAfter?.test(arg.text));
   return at < 0 ? [] : args.slice(at);
 }
 
@@ -123,7 +116,7 @@ function findOpaqueLaunch(
     .slice(1)
     .map((word) => normalizeExecutableName(word.text.replace(/^[\w-]+=/, "")));
   const manager = names.findIndex((candidate) => ALL_PACKAGE_MANAGERS.has(candidate));
-  const startsManager = ALIAS_MAKERS.has(name)
+  const startsManager = launcher(name).makesAlias
     ? manager >= 0 || mentionsPackageManager(argTexts.join(" "))
     : manager >= 0 && manager === names.length - 1;
   if (startsManager) return `Unmodeled wrapper '${program.text}' cannot be safely verified or rewritten.`;

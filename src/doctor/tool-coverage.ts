@@ -2,7 +2,6 @@
 import { AGENTS } from "../installer/agents.ts";
 import type { DoctorCheckResult } from "../types.ts";
 import type { AgentHooks } from "./hook-settings.ts";
-import { readAgentHooks } from "./hook-settings.ts";
 import { covers } from "./matchers.ts";
 
 type ToolKind = "shell" | "files";
@@ -59,10 +58,4 @@ export function checkToolCoverage(agent: AgentHooks): DoctorCheckResult[] {
     }
     return [];
   });
-}
-
-/** Shell tools of Claude Code that the installed matchers miss (e.g. PowerShell on v0.1.0 installs). */
-export function findUncoveredClaudeTools(homeDir: string): string[] {
-  const claude = readAgentHooks("claude", homeDir);
-  return claude.hooks.length === 0 ? [] : coverageOf(claude, "shell").missed;
 }

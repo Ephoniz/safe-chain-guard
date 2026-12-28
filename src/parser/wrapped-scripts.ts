@@ -1,28 +1,35 @@
-/** Scripts in the arguments of a program that is not a shell itself. */
-import type { Dialect } from "../lexer.ts";
+/** Scripts in the arguments of a program: `bash -c 'rm x'`, `timeout 5 bash -c 'rm x'`, `watch 'rm x'`. */
+import type { Dialect, Word } from "../lexer.ts";
+import { launcher } from "./launchers.ts";
 import { normalizeExecutableName } from "./names.ts";
 import type { StartedCall } from "./program-call.ts";
-import { NOT_SEARCHED, SHELLS, set } from "./programs.ts";
+import { NOT_SEARCHED, SHELLS } from "./programs.ts";
 import { findShell, readShellScript } from "./shells.ts";
-
-/** Launchers that take a whole command as one argument: `watch 'rm x'`. */
-const TEXT_RUNNERS = set("watch su script parallel trap tmux screen flock concurrently start-process icm");
 
 interface WrappedScript {
   text: string;
   dialect: Dialect;
+  /** The arguments that it is made of. */
+  words: Word[];
 }
 
-/** Scripts that a wrapper runs: `timeout 5 bash -c '...'`, `watch '...'`. */
-export function findWrappedScripts({ name, args, dialect }: StartedCall): WrappedScript[] {
+export function findWrappedScripts(call: StartedCall): WrappedScript[] {
+  const { name, args, dialect } = call;
   if (NOT_SEARCHED.has(name)) return [];
-  const scripts: WrappedScript[] = [];
-  const at = args.findIndex((arg) => SHELLS.has(normalizeExecutableName(arg.text)));
-  const program = args[at];
-  const shell = program && findShell(normalizeExecutableName(program.text), args.slice(at + 1));
-  const text = shell && readShellScript(shell).text;
-  if (shell && text) scripts.push({ text, dialect: shell.dialect });
-  if (!TEXT_RUNNERS.has(name)) return scripts;
-  const commands = args.filter((arg) => /\s/.test(arg.text)).map((arg) => arg.text);
-  return [...scripts, ...commands.map((command) => ({ text: command, dialect }))];
+  const scripts = findShellScript([call.program, ...args]);
+  if (!launcher(name).runsText) return scripts;
+  const commands = args.filter((arg) => /\s/.test(arg.text));
+  return [...scripts, ...commands.map((word) => ({ text: word.text, dialect, words: [word] }))];
+}
+
+/** The script of the first shell in a row of words. */
+function findShellScript(words: Word[]): WrappedScript[] {
+  const at = words.findIndex((word) => SHELLS.has(normalizeExecutableName(word.text)));
+  const shell = findShell(normalizeExecutableName(words[at]?.text ?? ""), words.slice(at + 1));
+  if (!shell) return [];
+  const { text, parameters } = readShellScript(shell);
+  if (!text) return [];
+  return [
+    { text, dialect: shell.dialect, words: shell.args.slice(0, shell.args.length - parameters.length) },
+  ];
 }

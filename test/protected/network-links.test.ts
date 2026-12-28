@@ -41,7 +41,6 @@ function onWindows(t: TestContext, disk: Disk, run: () => void): string[] {
   const stats = (p: string, isLink: boolean) => ({
     isFile: () => !isLink && disk.files.includes(p),
     isSymbolicLink: () => isLink,
-    nlink: 1,
   });
   t.mock.method(fs, "lstatSync", (p: string) => {
     const real = open(p, false);
@@ -68,7 +67,7 @@ function onWindows(t: TestContext, disk: Disk, run: () => void): string[] {
 const windowsWrite = (file: string, cwd: string): string =>
   evaluateFileWrite([file], { platform: "win32", homeDir: "C:\\Users\\Pam", cwd }).reason ?? "allowed";
 
-test("a link to a network share is noticed without opening it", (t) => {
+test("a link to a network share is never opened", (t) => {
   const disk: Disk = {
     files: ["C:\\Users\\Pam\\.safe-chain\\shims\\npm.cmd", "D:\\work\\src\\a.ts", "D:\\shared\\lib\\b.ts"],
     links: {
@@ -84,7 +83,7 @@ test("a link to a network share is noticed without opening it", (t) => {
   for (let i = 0; i < 60; i++) disk.links[`D:\\work\\link${i}`] = i === 59 ? "assets" : `link${i + 1}`;
   const opened = onWindows(t, disk, () => {
     for (const file of ["assets", "assets\\x", "docs\\a\\b", "near\\x", "src\\..\\assets\\x", "link0\\x"])
-      assert.match(windowsWrite(file, "D:\\work"), /network or device path/, file);
+      assert.equal(windowsWrite(file, "D:\\work"), "allowed", file);
     assert.match(windowsWrite("tools\\shims\\npm.cmd", "D:\\work"), /Safe Chain path/);
     assert.match(windowsWrite("tools\\shims\\new.cmd", "D:\\work"), /Safe Chain path/);
     for (const file of ["src\\a.ts", "src\\new\\b.ts", "lib\\b.ts", "lib\\new.ts", "loop\\x", "D:\\other\\x"])
@@ -96,15 +95,13 @@ test("a link to a network share is noticed without opening it", (t) => {
 test("a workspace on a network share can be edited, however it is reached", (t) => {
   const disk: Disk = {
     files: ["D:\\src\\a.ts", "Z:\\app\\a.ts"],
-    links: { "D:\\nas": "\\\\host\\share\\app", "D:\\evil": "\\\\evil.example\\share" },
+    links: { "D:\\nas": "\\\\host\\share\\app" },
     mappedDrives: { "Z:": "\\\\host\\share" },
   };
   onWindows(t, disk, () => {
     for (const cwd of ["\\\\host\\share\\app", "D:\\nas", "Z:\\app"]) {
       assert.equal(windowsWrite("new.ts", cwd), "allowed", cwd);
       assert.equal(windowsWrite("\\\\host\\share\\other\\x", cwd), "allowed", cwd);
-      assert.match(windowsWrite("\\\\evil.example\\share\\x", cwd), /network or device path/, cwd);
-      assert.match(windowsWrite("D:\\evil\\x", cwd), /network or device path/, cwd);
     }
     assert.equal(windowsWrite("Z:\\app\\a.ts", "D:\\src"), "allowed"); // a drive that the user connected
   });

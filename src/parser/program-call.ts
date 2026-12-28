@@ -1,6 +1,7 @@
 /** Finds the program of a segment: `sudo -E env A=1 nice npm i x` runs `npm`. */
 import type { Dialect, Segment, Word } from "../lexer.ts";
 import { ALL_PACKAGE_MANAGERS } from "../tools.ts";
+import { type KnownOptions, launcher } from "./launchers.ts";
 import { hasPath, isComputed, isPythonBinary, normalizeExecutableName } from "./names.ts";
 import { KEYWORDS, set } from "./programs.ts";
 import { isSafeChainProgram, type SafeChainFolders } from "./safe-chain-folders.ts";
@@ -35,10 +36,16 @@ export function startsProgram(call: ProgramCall): call is StartedCall {
   return call.program !== null;
 }
 
-/** PowerShell prints a lone `'text'` or `$x`. It does not run it. */
-export function isPrintedValue({ segment, dialect, via, program, args }: StartedCall): boolean {
-  if (dialect !== "powershell" || segment.called || via.size > 0 || args.length > 0) return false;
-  return /^(["'])[^"'$`]*\1$/.test(program.raw) || /^\$\w+$/.test(program.raw);
+/**
+ * PowerShell runs a text or a variable only after `&` or `.`. Without one, this is an expression. The
+ * exception is `"C:\x\npm.cmd" install`: that runs in cmd.exe, and an agent may use that instead.
+ */
+export function isExpression({ segment, dialect, via, program, name, args }: StartedCall): boolean {
+  // In `return & $p install x` the lexer takes the `&` for an operator
+  const isCalled = segment.called || segment.precedingOperator === "&";
+  if (dialect !== "powershell" || isCalled || via.size > 0) return false;
+  if (ALL_PACKAGE_MANAGERS.has(name) && args.length > 0) return false;
+  return /^(?:\$|@?["'\u2018-\u201e])/.test(program.raw);
 }
 
 /** Nothing stands before the program, and its name is written in the usual way. */
@@ -179,28 +186,26 @@ function skipCommand(words: Word[], at: number): Skipped | null {
   return { prefix: "command", next, assignmentsAllowed: false };
 }
 
-/** Programs that start the next one, with the options that are understood. */
-const SEEN_THROUGH = new Map<string, { flags?: RegExp; withValue?: RegExp }>([
-  ["env", {}],
-  ["nohup", {}],
-  ["time", { flags: /^-p$/ }],
-  ["nice", { flags: /^(?:-\d+|-n\d+|--adjustment=\d+)$/, withValue: /^-n$/ }],
-  ["ionice", { flags: /^(?:-t|-[cn]\d)$/, withValue: /^-[cn]$/ }],
-  ["stdbuf", { flags: /^-[ioe](?:L|0|\d+[KMG]?)$/ }],
-]);
-
+/** `nice -n 5 npm ci` runs npm, and so does `timeout 300 npm ci`. */
 function skipLauncher(name: string, words: Word[], at: number): Skipped | null {
-  const options = SEEN_THROUGH.get(name);
-  if (!options) return null;
-  let next = at + 1;
-  while (textAt(words, next).startsWith("-") && textAt(words, next) !== "--") {
-    if (options.withValue?.test(textAt(words, next))) next += 2;
-    else if (options.flags?.test(textAt(words, next))) next++;
-    else return null; // it may change what the next words mean
-  }
-  if (textAt(words, next) === "--") next++;
+  const { isTransparent, options } = launcher(name);
+  const next = isTransparent && options ? findProgramAfter(words, at + 1, options) : null;
+  if (next === null) return null;
   const env = name === "env" ? readAssignments(words, next) : [];
   return { prefix: "other", next: next + env.length, env, assignmentsAllowed: false };
+}
+
+/** Index of the program that a launcher starts, or null when an option is not known. */
+export function findProgramAfter(words: Word[], start: number, options: KnownOptions): number | null {
+  let at = start;
+  while (textAt(words, at).startsWith("-") && textAt(words, at) !== "--") {
+    if (options.withValue?.test(textAt(words, at))) at += 2;
+    else if (options.flags?.test(textAt(words, at))) at++;
+    else return null; // it may change what the next words mean
+  }
+  if (textAt(words, at) === "--") at++;
+  if (!options.operand) return at;
+  return options.operand.test(textAt(words, at)) ? at + 1 : null;
 }
 
 function readAssignments(words: Word[], start: number): Assignment[] {

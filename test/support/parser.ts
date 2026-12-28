@@ -34,10 +34,8 @@ export type Finding =
   | "none"
   /** It is an install that Safe Chain checks in full, and nothing else. */
   | "plain"
-  /** It only installs. */
+  /** It only installs, and may show or save the output. */
   | "install"
-  /** It installs, and only shows or saves the output. */
-  | "piped"
   /** It installs, and does other things too. */
   | "mixed";
 
@@ -48,9 +46,8 @@ export function finding(command: string, shell: ShellFlavor = "bash"): Finding {
   if (a.evasionReasons.length > 0) return "evade";
   if (a.invocations.some((i) => i.isExplicitBypass)) return "bypass";
   if (a.invocations.length === 0) return "none";
-  if (a.isSimpleInstall) return "plain";
-  if (a.isPurePackageCommand) return "install";
-  return a.isPureWithSafeOutputPipe ? "piped" : "mixed";
+  if (a.isPlainInstall) return "plain";
+  return a.installsAlone ? "install" : "mixed";
 }
 
 /** Every command has this finding. A failure lists the commands with another one. */

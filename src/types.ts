@@ -10,14 +10,6 @@ export type EnforcementMode = "hybrid" | "safe" | "strict";
 /** How the command must be read and wrapped. */
 export type ShellFlavor = "powershell" | "bash";
 
-export type BypassKind =
-  | "absolute_binary_path"
-  | "shell_alias_escape"
-  | "safe_chain_tampering"
-  | "safe_chain_missing"
-  | "unshimmed_binary"
-  | "evasive_construct";
-
 /** One command of a line. `a && b | c` has three. */
 export interface ParsedSegment {
   /** Raw text of this command segment. */
@@ -26,8 +18,8 @@ export interface ParsedSegment {
   tokens: string[];
   /** Variables set only for this command: the `FOO=bar` in `FOO=bar npm test`. */
   envAssignments: string[];
-  /** The program, or empty when the segment only sets variables. */
-  executable: string;
+  /** The program as written, or empty when the segment only sets variables. */
+  program: string;
   args: string[];
   /** What stands between this segment and the one before it: `|`, `&&`, `;`, or empty. */
   precedingOperator: string;
@@ -38,17 +30,17 @@ export type PackageInvocation = {
   /** The package manager that ends up doing the work: `npm`, `pip`, `uv`. */
   tool: string;
   /** The program that is looked up on PATH, which can be another one: `python`, `py`, `corepack`. */
-  actualBinary: string;
-  /** The program as written in the command. */
-  rawExecutable: string;
+  program: string;
+  /** That program as the command has it: `/usr/bin/npm`. */
+  written: string;
   /** What makes it an install: `add`, `dlx`, `audit fix`. */
   subcommand: string;
   /** The text of the whole segment. */
   segment: string;
 } & (
-  | { isExplicitBypass: false; bypassKind?: undefined; bypassReason?: undefined }
+  | { isExplicitBypass: false; bypassReason?: undefined }
   /** Written so that the shims cannot catch it: `/usr/bin/npm`, `\npm`, `command npm`. */
-  | { isExplicitBypass: true; bypassKind: BypassKind; bypassReason: string }
+  | { isExplicitBypass: true; bypassReason: string }
 );
 
 /** What the parser found in a command. */
@@ -63,16 +55,12 @@ export interface CommandAnalysis {
   evasionReasons: string[];
   /** What the person approving the command should know. */
   warnings: string[];
-  /** Nothing else is in the line, apart from `cd`. */
-  isPurePackageCommand: boolean;
-  /** Any other command in the line only filters the output of an install: `npm ci | tail -5`. */
-  isPureWithSafeOutputPipe: boolean;
-  /** A plain install from the default registry: Safe Chain checks all of it, and nothing else runs. */
-  isSimpleInstall: boolean;
+  /** Nothing else runs next to the installs, apart from `cd` and filters such as `| tail -5`. */
+  installsAlone: boolean;
+  /** The same, and Safe Chain checks all of it: the usual registry, and no unusual options. */
+  isPlainInstall: boolean;
   /** Starts a shell or REPL that later takes input no hook can see (Codex `write_stdin`). */
   opensInteractiveShell: boolean;
-  /** Shells inside shells, deeper than we follow. Such a command is denied. */
-  depthExceeded: boolean;
 }
 
 /** What there is of Safe Chain on this computer. */
@@ -121,8 +109,6 @@ export type PolicyDecision = { analysis?: CommandAnalysis } & (
   | { action: "deny"; reason: string; rewrittenCommand?: undefined }
   | { action: "rewrite"; reason: string; rewrittenCommand: string }
 );
-
-export type PolicyAction = PolicyDecision["action"];
 
 /** One tool call of an agent, in the same form for the three agents. */
 export interface ParsedHookInput {

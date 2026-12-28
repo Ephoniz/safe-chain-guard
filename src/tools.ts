@@ -8,7 +8,7 @@
  * - `tools/plain-install.ts`: is it an install that Safe Chain can check in full?
  */
 export { ALL_PACKAGE_MANAGERS, DIRECT_EXEC_TOOLS, PYTHON_MODULE_MANAGERS } from "./tools/managers.ts";
-export { findNonRegistrySource, isSimpleInstall } from "./tools/plain-install.ts";
+export { findNonRegistrySource, hasPlainArguments } from "./tools/plain-install.ts";
 export { findUnsafeInstallFlag } from "./tools/redirecting-options.ts";
 export { changesRegistryConfig, isUnsafeInstallVariable } from "./tools/redirecting-settings.ts";
 export { detectSubcommand, isHelpOrVersionOnly, subcommandIndex } from "./tools/subcommand.ts";

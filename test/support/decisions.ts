@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { evaluateCommand } from "../../src/policy.ts";
-import type { PolicyAction, PolicyOptions } from "../../src/types.ts";
+import type { PolicyDecision, PolicyOptions } from "../../src/types.ts";
 import { answerTo } from "./agents.ts";
 import { LINUX } from "./computers.ts";
 import { shorten } from "./lists.ts";
+
+type PolicyAction = PolicyDecision["action"];
 
 /** What the agents are told, when the user chose nothing special in the agent or in the guard. */
 const HEARD = {

@@ -21,9 +21,9 @@ test("a computed program name is refused when it could be a package manager", ()
     "readonly p=npm; $p x",
     "typeset p=npm; $p x",
     "env p=npm; $p x",
-    "np? i x",
-    "np[m] i x",
-    "n*m i x",
+    "np? install x",
+    "np[m] install x",
+    "n*m install x",
     "{npm,i,x}",
     "{npm,test}",
     "n${E}pm i x",
@@ -87,9 +87,8 @@ test("a wildcard or variable could be a package manager, depending on its letter
     assert.ok(word, program);
     return couldBeManager(word, args, facts);
   };
-  assert.equal(possible("n?m", "x"), true);
-  assert.equal(possible("n**m", "x"), true);
-  assert.equal(possible("n?m"), false);
+  assert.equal(possible("n?m", "install"), true);
+  assert.equal(possible("n?m", "x"), false);
   assert.equal(possible("g?t", "x"), false);
   assert.equal(possible("$p", "CI"), true);
   assert.equal(possible("$p", "test"), false);

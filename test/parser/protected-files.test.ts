@@ -160,6 +160,4 @@ test("after another program, `install` or `patch` is only an argument, but `touc
     assert.equal(tampers(`make ${name} /opt/guard/x`, "bash", "linux"), false, name);
   }
   assert.equal(tampers("make touch /opt/guard/x", "bash", "linux"), true);
-  assert.equal(tampers("make \\\\srv\\share\\x", "powershell", "win32"), false);
-  assert.equal(tampers("rm \\\\srv\\share\\x", "powershell", "win32"), true);
 });

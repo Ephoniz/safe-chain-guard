@@ -1,12 +1,5 @@
 import fs from "node:fs";
-import {
-  isNative,
-  isRemotePath,
-  normalizeForComparison,
-  pathRules,
-  resolveLexically,
-  withoutDevicePrefix,
-} from "./paths.ts";
+import { isRemotePath, pathRules, withoutDevicePrefix } from "./paths.ts";
 
 /** The file behind a path: links are followed, and the rest of the path may not exist yet. */
 
@@ -90,16 +83,4 @@ function readNames(p: string): string {
 export function resolveRealPathBestEffort(targetPath: string): string {
   const target = followLinks(targetPath);
   return isRemotePath(target, process.platform) ? target : readNames(target);
-}
-
-/** One form for every way to write a path, to compare files. */
-export function normalizeTargetFilePath(
-  rawPath: string,
-  homeDir: string,
-  cwd: string | undefined,
-  platform: NodeJS.Platform,
-): string {
-  const target = resolveLexically(rawPath, { homeDir, cwd, platform });
-  const canOpen = isNative(platform) && !isRemotePath(target, platform);
-  return normalizeForComparison(canOpen ? resolveRealPathBestEffort(target) : target, platform);
 }

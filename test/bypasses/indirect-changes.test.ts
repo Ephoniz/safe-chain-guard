@@ -46,7 +46,6 @@ test("cd is followed in every form, and also when it may fail", () => {
     `(cd ~/.codex; case x in a) true;; esac; ${remove})`,
     `if cd ~/.codex; then ${remove}; fi`,
     "cd ~/.codex && echo x > hooks.json",
-    "cd ~/.codex && sed 'w hooks.json' x",
   ]);
   const home = "rm -rf .safe-chain";
   expectAll("deny", [

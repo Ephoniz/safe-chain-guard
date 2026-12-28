@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Findings } from "../../src/parser/findings.ts";
+import * as programs from "../../src/parser/programs.ts";
+import { decide } from "../support/decisions.ts";
 import { words } from "../support/lists.ts";
 import { analyze, expectFinding, finding } from "../support/parser.ts";
 
@@ -11,37 +13,38 @@ test("other programs and output files make an install less plain", () => {
     const findings = new Findings();
     findings.invocations.push({
       tool: "npm",
-      actualBinary: "npm",
-      rawExecutable: "npm",
+      program: "npm",
+      written: "npm",
       subcommand: "i",
       segment: "npm i x",
       isExplicitBypass: false,
     });
     note(findings);
-    const { isPurePackageCommand, isPureWithSafeOutputPipe, isSimpleInstall } = findings.toAnalysis();
-    return [isPurePackageCommand, isPureWithSafeOutputPipe, isSimpleInstall];
+    const { installsAlone, isPlainInstall } = findings.toAnalysis();
+    return [installsAlone, isPlainInstall];
   };
   assert.deepEqual(
-    read(() => {}),
-    [true, true, true],
+    read((f) => f.addVerdict("plain")),
+    [true, true],
   );
   assert.deepEqual(
-    read((f) => f.noteNotPlain()),
-    [true, true, false],
+    read((f) => f.addVerdict("unusual")),
+    [true, false],
   );
   assert.deepEqual(
-    read((f) => f.noteOutputUse()),
-    [false, true, true],
-  );
-  assert.deepEqual(
-    read((f) => f.noteOtherProgram()),
-    [false, false, false],
+    read((f) => f.addVerdict("other")),
+    [false, false],
   );
   assert.deepEqual(
     read((f) => f.refuse("why")),
-    [false, false, false],
+    [false, false],
   );
-  assert.deepEqual(new Findings().toAnalysis().isSimpleInstall, false);
+  // Nobody said anything: then nothing is known
+  assert.deepEqual(
+    read(() => {}),
+    [false, false],
+  );
+  assert.deepEqual(new Findings().toAnalysis().isPlainInstall, false);
 });
 
 test("a directory change or an output filter may stand next to an install, other programs may not", () => {
@@ -78,7 +81,7 @@ test("a directory change or an output filter may stand next to an install, other
     ],
     "powershell",
   );
-  expectFinding("piped", [
+  expectFinding("install", [
     "npm i x | cat ~/.ssh/id",
     "npm i x | tail $F",
     "npm i x | grep a b",
@@ -96,8 +99,7 @@ test("a directory change or an output filter may stand next to an install, other
     "npm i x | tail > log",
     "tail | npm i x",
   ]);
-  assert.equal(finding("npm i x > log"), "piped"); // not pure: it writes a file
-  assert.equal(analyze("npm i x > log").isPurePackageCommand, false);
+  assert.equal(finding("npm i x > log"), "install"); // not plain: it writes a file
   expectFinding("evade", ["npm i x & npm i y", "npm test & npm i y"]);
   expectFinding("none", ["npm test && ls", "npm --version", "npm test &"]);
 });
@@ -128,4 +130,32 @@ test("an install is plain only when nothing else can happen", () => {
     /'github:u\/r' does not come from a package registry/,
   );
   assert.deepEqual(analyze("npm i x").warnings, []);
+});
+
+/** Every program in the lists of the parser, and some that are in none of them. */
+const PROGRAMS = [
+  ...Object.values(programs).flatMap((list) => (list instanceof Set ? [...(list as Set<string>)] : [])),
+  ...["my-tool", "./run.sh", "make", "sleep", "exit", "true", "python3", "corepack", "node"],
+];
+/** They only say which program comes next, so `time tail` is still `tail`. */
+const PREFIXES = [...programs.KEYWORDS.bash, "env", "command"];
+
+test("after an install, only cd passes", () => {
+  const names = PROGRAMS.filter((name) => !PREFIXES.includes(name));
+  const passed = names.filter((name) => decide(`npm ci; ${name} x`) !== "deny");
+  const cdForms = [...programs.NAVIGATION];
+  assert.deepEqual([...new Set(passed)].sort(), cdForms.sort());
+});
+
+test("before an install, only cd passes", () => {
+  const names = PROGRAMS.filter((name) => !PREFIXES.includes(name));
+  const passed = names.filter((name) => decide(`${name} x; npm ci`) !== "deny");
+  assert.deepEqual([...new Set(passed)].sort(), [...programs.NAVIGATION].sort());
+});
+
+test("behind the pipe of an install, only filters and cd pass", () => {
+  const names = PROGRAMS.filter((name) => !PREFIXES.includes(name));
+  const passed = names.filter((name) => decide(`npm ci | ${name} x`) !== "deny");
+  const harmless = [...programs.OUTPUT_FILTERS, ...programs.NAVIGATION];
+  assert.deepEqual([...new Set(passed)].sort(), harmless.sort());
 });

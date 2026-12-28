@@ -1,9 +1,9 @@
 /** Checks the words of a command as paths, from the folders that the command can be in at that point. */
 import type { Word } from "../lexer.ts";
-import { classifyPath, type PathContext, type PathHit, PROTECTED_FRAGMENT } from "../protected.ts";
+import { classifyPath, expandHome, findProtectedName, type PathContext, type PathHit } from "../protected.ts";
 import type { Variables } from "./variables.ts";
 import type { WorkBudget } from "./work-budget.ts";
-import { expandHome, WorkingFolders } from "./working-folders.ts";
+import { WorkingFolders } from "./working-folders.ts";
 
 /** One path that a word can stand for. */
 interface Candidate {
@@ -88,10 +88,10 @@ export class ProtectedPaths {
     const isUrl = /^[a-z][a-z0-9+.-]+:\/\//i.test(text) && !/^file:/i.test(text);
     if (isUrl) return null;
     const isUnresolved = dynamic || hasExpansion(expandHome(text, ""));
-    if (isUnresolved && PROTECTED_FRAGMENT.test(text)) return { kind: "hook-config", relation: "inside" };
-    const path = expandHome(text, this.context.homeDir);
+    const kind = isUnresolved ? findProtectedName(text) : null;
+    if (kind) return { kind, relation: "inside" };
     const context = { ...this.context, cwd: folder };
-    return (glob ? classifyPath(path, context, { glob: true }) : null) ?? classifyPath(path, context);
+    return (glob ? classifyPath(text, context, { glob: true }) : null) ?? classifyPath(text, context);
   }
 }
 

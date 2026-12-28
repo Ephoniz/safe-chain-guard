@@ -1,5 +1,5 @@
 /** What is protected, as messages call it. */
-export type ProtectedKind = "safe-chain" | "hook-config" | "project-config" | "guard" | "node" | "remote";
+export type ProtectedKind = "safe-chain" | "hook-config" | "project-config" | "guard" | "node";
 
 /**
  * What agents may not change. This is the only list: paths, wildcards, inline code and unpacking all
@@ -63,17 +63,18 @@ export const PROJECT_FILES = PROTECTED_NAMES.filter((entry) => entry.anywhere).m
 /** The end of a path that is protected in every folder. */
 export const PROJECT_FILE = new RegExp(`${START}${anyOf(PROJECT_FILES)}$`, "i");
 
-const hints = PROTECTED_NAMES.flatMap((entry) => entry.hint ?? []);
-const fullNames = PROTECTED_NAMES.map((entry) => entry.name);
-
 /**
- * Finds a protected name in inline code, or in a path with a variable that cannot be resolved. A full
- * name counts only as a whole: not in `my-uv.toml` or `.npmrc.example`.
+ * What a text names that is no path: inline code, or a path with a variable that cannot be resolved. A
+ * full name counts only as a whole: not in `my-uv.toml` or `.npmrc.example`.
  */
-export const PROTECTED_FRAGMENT = new RegExp(
-  `${anyOf(hints)}|(?<![\\w-])${anyOf(fullNames)}(?![\\w-]|\\.\\w)`,
-  "i",
-);
+export function findProtectedName(text: string): ProtectedKind | null {
+  return NAMES_IN_TEXT.find(({ pattern }) => pattern.test(text))?.kind ?? null;
+}
+
+const NAMES_IN_TEXT = PROTECTED_NAMES.map(({ name, home, anywhere, hint }) => ({
+  kind: home ?? anywhere ?? null,
+  pattern: new RegExp(`${hint ? `${anyOf([hint])}|` : ""}(?<![\\w-])${anyOf([name])}(?![\\w-]|\\.\\w)`, "i"),
+}));
 
 /** What the hook files are called inside the folder of their agent: `hooks.json`, `settings.json`. */
 export const HOOK_FILES = PROTECTED_NAMES.filter((entry) => entry.home === "hook-config").map(({ name }) =>

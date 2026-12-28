@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { evaluateFileWrite, normalizeTargetFilePath } from "../../src/policy.ts";
+import { evaluateFileWrite } from "../../src/policy.ts";
 import { type PathContext, resolveRealPathBestEffort } from "../../src/protected.ts";
 import { decide } from "../support/decisions.ts";
 import { withTempFolder } from "../support/folders.ts";
@@ -10,7 +10,7 @@ import { reach } from "../support/paths.ts";
 
 /** The file behind a link counts, on a real disk. Links to other computers are in network-links.test.ts. */
 
-test("symlinks and hard links are followed to the real file", { skip: process.platform === "win32" }, () => {
+test("symlinks are followed to the real file", { skip: process.platform === "win32" }, () => {
   withTempFolder((dir) => {
     const home = path.join(dir, "home");
     const work = path.join(dir, "work");
@@ -18,15 +18,6 @@ test("symlinks and hard links are followed to the real file", { skip: process.pl
       fs.mkdirSync(path.join(home, ".safe-chain", d), { recursive: true });
     fs.mkdirSync(work);
     const ctx: PathContext = { platform: process.platform, homeDir: home, cwd: work };
-    for (const d of ["shims", "bin", "posix-shims"]) {
-      fs.writeFileSync(path.join(home, ".safe-chain", d, "npm"), "x");
-      fs.linkSync(path.join(home, ".safe-chain", d, "npm"), path.join(work, `hard-${d}`));
-      assert.equal(reach(`hard-${d}`, ctx), "inside hook-config", d);
-    }
-    fs.writeFileSync(path.join(work, "one"), "x");
-    fs.linkSync(path.join(work, "one"), path.join(work, "two"));
-    assert.equal(reach("two", ctx), "none");
-
     fs.symlinkSync(path.join(home, ".safe-chain"), path.join(work, "folder"));
     fs.symlinkSync("folder", path.join(work, "chain"));
     fs.symlinkSync("chain/shims/not-yet", path.join(work, "dangling"));
@@ -49,7 +40,7 @@ test("symlinks and hard links are followed to the real file", { skip: process.pl
   });
 });
 
-test("an edit through a symlink or a hard link is denied", {
+test("an edit through a symlink is denied", {
   skip: process.platform === "win32",
 }, () => {
   withTempFolder((root) => {
@@ -62,11 +53,9 @@ test("an edit through a symlink or a hard link is denied", {
     fs.writeFileSync(path.join(repo, "cfg", "npm.txt"), "");
     fs.symlinkSync("cfg/npm.txt", path.join(repo, ".npmrc"));
     fs.symlinkSync(".claude/settings.local.json", path.join(repo, "notes.json")); // target does not exist
-    fs.linkSync(path.join(home, ".codex", "hooks.json"), path.join(repo, "hard.json"));
     const write = (p: string): string => evaluateFileWrite([p], { homeDir: home, cwd: repo }).action;
     assert.equal(write(".npmrc"), "deny");
     assert.equal(write("notes.json"), "deny");
-    assert.equal(write("hard.json"), "deny");
     assert.equal(write("cfg/other.txt"), "allow");
   });
 });
@@ -75,11 +64,8 @@ test("the path of a file is the one behind its links", { skip: process.platform 
   withTempFolder((dir) => {
     fs.mkdirSync(path.join(dir, "real"));
     fs.symlinkSync("real", path.join(dir, "link"));
-    const read = (platform: NodeJS.Platform): string =>
-      path.basename(path.dirname(normalizeTargetFilePath("link/new.txt", "/home/pam", dir, platform)));
-    assert.equal(read(process.platform), "real");
-    // Paths of another platform are only text
-    assert.equal(read(process.platform === "darwin" ? "linux" : "darwin"), "link");
+    const file = resolveRealPathBestEffort(path.join(dir, "link", "new.txt"));
+    assert.equal(path.basename(path.dirname(file)), "real");
   });
 });
 

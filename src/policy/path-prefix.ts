@@ -64,16 +64,6 @@ export function buildPrefixAfterActivation(
   return `{ ${removal} } && ${pathStatement(info, shell, platform)}`;
 }
 
-export function prependSafeChainPath(
-  command: string,
-  info: SafeChainInstallInfo,
-  shell: ShellFlavor,
-  tools: string[] = [],
-  platform: NodeJS.Platform = process.platform,
-): string {
-  return buildSafeChainPrefix(info, shell, tools, platform) + command;
-}
-
 const BASH_REMOVE_FUNCTIONS = String.raw`unset -f [a-z0-9._-]+(?: [a-z0-9._-]+)* 2>/dev/null \|\| true;`;
 
 /** The first part of the prefix, for any tools. After a virtualenv activation it stands in braces. */

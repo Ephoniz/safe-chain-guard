@@ -1,6 +1,7 @@
 /** Where the command is when it uses a relative path. */
 import path from "node:path";
 import type { Dialect, Segment } from "../lexer.ts";
+import { expandHome } from "../protected.ts";
 import type { WorkBudget } from "./work-budget.ts";
 
 export class WorkingFolders {
@@ -71,11 +72,6 @@ export class WorkingFolders {
     if (this.platform === "win32") return path.win32.normalize(joined).replaceAll("\\", "/");
     return path.posix.normalize(joined);
   }
-}
-
-export function expandHome(text: string, homeDir: string): string {
-  const home = /^(?:~|\$\{?HOME\}?|\$\{?env:(?:USERPROFILE|HOME)\}?|%USERPROFILE%)(?=[\\/]|$)/i;
-  return text.replace(home, () => homeDir);
 }
 
 /**

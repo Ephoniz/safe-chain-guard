@@ -1,5 +1,4 @@
 import type { EnforcementMode, ParsedHookInput, PolicyDecision } from "../types.ts";
-import { COMPOUND_REASON } from "./denials.ts";
 
 /**
  * The last step: what a decision means for the agent that asks, in the mode that the user chose. The
@@ -25,40 +24,29 @@ const CODEX_CANNOT_ASK_REASON =
   "and Codex hooks cannot ask the user. " +
   "Ask the user to run it in their own terminal. Plain registry installs work.";
 
+/** Who asks, with which tool, and whether the user has turned prompts off. */
+type Asker = Pick<ParsedHookInput, "harness" | "toolName" | "permissionMode">;
+
 export function answerAgent(
-  input: ParsedHookInput,
+  asker: Asker,
   decision: PolicyDecision,
   mode: EnforcementMode = "hybrid",
 ): AgentAnswer {
   const { analysis } = decision;
   if (decision.action === "allow") {
-    const hidesInput = input.harness === "codex" && analysis?.opensInteractiveShell;
+    const hidesInput = asker.harness === "codex" && analysis?.opensInteractiveShell;
     return hidesInput ? { action: "deny", reason: INTERACTIVE_SHELL_REASON } : { action: "pass" };
   }
   if (decision.action === "deny") {
     return { action: "deny", reason: decision.reason };
   }
 
-  const askFirst = mode === "safe" && !analysis?.isSimpleInstall;
-  const problem = findRewriteProblem(input, decision, askFirst);
-  if (problem) return { action: "deny", reason: problem };
-  const permission = permissionFor(input, decision, askFirst);
+  const askFirst = mode === "safe" && !analysis?.isPlainInstall;
+  if (asker.toolName === "Monitor") return { action: "deny", reason: MONITOR_REASON };
+  if (askFirst && asker.harness === "codex") return { action: "deny", reason: CODEX_CANNOT_ASK_REASON };
+  const permission = permissionFor(asker, decision, askFirst);
   const { reason, rewrittenCommand: command } = decision;
   return { action: "rewrite", command, reason, ...(permission && { permission }) };
-}
-
-/** Why this agent cannot run the rewritten command, or null when it can. */
-function findRewriteProblem(
-  input: ParsedHookInput,
-  { analysis, rewrittenCommand }: PolicyDecision,
-  askFirst: boolean,
-): string | null {
-  if (!analysis?.isPurePackageCommand && !analysis?.isPureWithSafeOutputPipe) return COMPOUND_REASON;
-  if (input.toolName === "Monitor") return MONITOR_REASON;
-  if (askFirst && input.harness === "codex") return CODEX_CANNOT_ASK_REASON;
-  // An agent that gets no command would run the original one
-  if (!rewrittenCommand) return "[safe-chain-guard] Internal policy error: missing rewritten command.";
-  return null;
 }
 
 /**
@@ -76,12 +64,12 @@ function findRewriteProblem(
  * With `askFirst` (safe mode, for anything but a plain install) the answer is always `ask`.
  */
 function permissionFor(
-  { harness, permissionMode }: ParsedHookInput,
+  { harness, permissionMode }: Asker,
   { analysis }: PolicyDecision,
   askFirst: boolean,
 ): "allow" | "ask" | undefined {
   if (askFirst) return "ask";
   if (harness !== "claude" || permissionMode === "bypassPermissions") return "allow";
   if (permissionMode !== "auto") return "ask";
-  return analysis?.isSimpleInstall ? "allow" : undefined;
+  return analysis?.isPlainInstall ? "allow" : undefined;
 }

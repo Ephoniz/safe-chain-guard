@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { findUncoveredClaudeTools, runDoctor } from "../../src/doctor.ts";
+import { runDoctor } from "../../src/doctor.ts";
 import { getConfigPath } from "../../src/installer.ts";
 import type { DoctorReport, HarnessKind } from "../../src/types.ts";
 import { AGENTS } from "../support/agents.ts";
@@ -92,7 +92,7 @@ test("turning hooks off is no problem for an agent without the guard", () => {
     const report = runDoctor(home, "linux", computer(home));
     assert.equal(outcome(report, CLAUDE_SETTINGS), "not reported");
     assert.equal(outcome(report, HOOKS), NO_HOOKS);
-    assert.deepEqual(findUncoveredClaudeTools(home), [], "there is no hook that could miss a tool");
+    assert.equal(outcome(report, COVERAGE), "not reported", "there is no hook that could miss a tool");
   });
 });
 

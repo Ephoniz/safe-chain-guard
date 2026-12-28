@@ -59,7 +59,7 @@ const PLAIN_PIP_COMMANDS = set("install sync");
  * A plain install from the default registry, with nothing that could run or write anything else.
  * In Claude Code's auto mode only these skip its own review.
  */
-export function isSimpleInstall(tool: string, args: string[]): boolean {
+export function hasPlainArguments(tool: string, args: string[]): boolean {
   const plainInstalls = MANAGERS.get(tool)?.plainInstalls;
   if (!plainInstalls) return false;
   const [command, ...rest] = args;

@@ -23,8 +23,9 @@ export function flagValue(args: string[], flag: string): string | undefined {
 }
 
 export function parseMode(args: string[]): EnforcementMode {
-  const mode = (flagValue(args, "--mode") ?? process.env.SAFE_CHAIN_GUARD_MODE ?? "hybrid").toLowerCase();
-  return mode === "strict" || mode === "safe" ? mode : "hybrid";
+  const mode = (flagValue(args, "--mode") || process.env.SAFE_CHAIN_GUARD_MODE || "hybrid").toLowerCase();
+  // After a typo the hook still has to work, but not in a weaker mode than the user wanted
+  return mode === "strict" || mode === "hybrid" ? mode : "safe";
 }
 
 export function parseHarness(args: string[]): HarnessKind | undefined {

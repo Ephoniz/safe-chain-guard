@@ -24,13 +24,13 @@ test("an install behind a program that starts others is refused, one in a text i
     "evade",
     words(
       "exec setsid coproc flock xargs parallel builtin timeout chroot unshare systemd-run caffeinate",
-    ).flatMap((w) => [`${w} $p install x`, `${w} 5 np? i x`]),
+    ).flatMap((w) => [`${w} $p install x`, `${w} 5 np? install x`]),
   );
   expectFinding(
     "evade",
-    words(
-      "xargs parallel start-process saps start invoke-command icm call su script find trap watch",
-    ).flatMap((w) => [`${w} npm`, `${w} npx`, `${w} bash; npm test`, `${w} pwsh; npm test`]),
+    words("xargs parallel start-process saps start invoke-command icm call su script trap watch").flatMap(
+      (w) => [`${w} npm`, `${w} npx`, `${w} bash; npm test`, `${w} pwsh; npm test`],
+    ),
   );
   expectFinding(
     "evade",

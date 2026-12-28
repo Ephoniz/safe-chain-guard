@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { formatHookOutput, inferShellFlavor, parseHookInput } from "../../src/harnesses.ts";
-import { evaluateCommand } from "../../src/policy.ts";
-import type { PolicyDecision } from "../../src/types.ts";
+import { type AgentAnswer, answerAgent, evaluateCommand } from "../../src/policy.ts";
 import { askGuard } from "../support/agents.ts";
 import { LINUX, WINDOWS } from "../support/computers.ts";
 
@@ -24,7 +23,7 @@ test("Antigravity gets the new command in overwrite, a denial without one, and n
 
   // "allow" passes the call on to Antigravity's own permission check. "auto_approve" would skip it.
   const rewriteDecision = evaluateCommand(parsed.command!, WINDOWS);
-  const out = formatHookOutput(parsed, rewriteDecision);
+  const out = formatHookOutput(parsed, answerAgent(parsed, rewriteDecision));
   assert.ok(out !== null);
   assert.equal(out.decision, "allow");
   assert.deepEqual(Object.keys(out).sort(), ["decision", "overwrite", "reason"]);
@@ -33,14 +32,14 @@ test("Antigravity gets the new command in overwrite, a denial without one, and n
   assert.ok((overwrite.CommandLine as string).includes(".safe-chain\\shims"));
 
   const denyDecision = evaluateCommand('"C:\\Program Files\\nodejs\\npm.cmd" install express', WINDOWS);
-  const denyOut = formatHookOutput(parsed, denyDecision);
+  const denyOut = formatHookOutput(parsed, answerAgent(parsed, denyDecision));
   assert.ok(denyOut !== null);
   assert.equal(denyOut.decision, "deny");
   assert.equal("overwrite" in denyOut, false);
 
   // Not even an approval: Antigravity then asks as if there were no hook
   const benignDecision = evaluateCommand("git status", WINDOWS);
-  assert.equal(formatHookOutput(parsed, benignDecision), null);
+  assert.equal(formatHookOutput(parsed, answerAgent(parsed, benignDecision)), null);
 });
 
 test("Claude Code asks the user, and gets all the other fields back unchanged", () => {
@@ -58,7 +57,7 @@ test("Claude Code asks the user, and gets all the other fields back unchanged", 
   assert.equal(inferShellFlavor("claude", "win32"), "bash");
 
   const decision = evaluateCommand(parsed.command!, { ...WINDOWS, shell: "bash" });
-  const out = formatHookOutput(parsed, decision) as {
+  const out = formatHookOutput(parsed, answerAgent(parsed, decision)) as {
     hookSpecificOutput: {
       hookEventName: string;
       permissionDecision: string;
@@ -85,7 +84,7 @@ test("Codex gets the new command with an approval, and the reason of a denial", 
   assert.equal(parsedPure.harness, "codex");
 
   const pureDecision = evaluateCommand(parsedPure.command!, LINUX);
-  const pureOut = formatHookOutput(parsedPure, pureDecision) as {
+  const pureOut = formatHookOutput(parsedPure, answerAgent(parsedPure, pureDecision)) as {
     hookSpecificOutput: {
       permissionDecision: string;
       updatedInput: Record<string, unknown>;
@@ -95,7 +94,7 @@ test("Codex gets the new command with an approval, and the reason of a denial", 
   assert.match(pureOut.hookSpecificOutput.updatedInput.command as string, /export PATH=/);
 
   const bypassDecision = evaluateCommand("\\npm install express", LINUX);
-  const bypassOut = formatHookOutput(parsedPure, bypassDecision) as {
+  const bypassOut = formatHookOutput(parsedPure, answerAgent(parsedPure, bypassDecision)) as {
     hookSpecificOutput: {
       hookEventName: string;
       permissionDecision: string;
@@ -130,11 +129,7 @@ test("the PowerShell tool of Claude Code gets a PowerShell rewrite, its Bash too
 });
 
 test("the rewritten command goes back in the field it came from", () => {
-  const rewrite = {
-    action: "rewrite",
-    rewrittenCommand: "NEW",
-    analysis: { isPurePackageCommand: true },
-  } as unknown as PolicyDecision;
+  const rewrite: AgentAnswer = { action: "rewrite", command: "NEW", reason: "why" };
   const specific = (tool_input: object) =>
     (
       formatHookOutput(parseHookInput({ tool_name: "Bash", tool_input }, "claude"), rewrite) as {
@@ -150,22 +145,13 @@ test("the rewritten command goes back in the field it came from", () => {
   assert.deepEqual(overwrite({ CommandLine: "a" }), { CommandLine: "NEW" });
   assert.deepEqual(overwrite({ command: "a" }), { command: "NEW" });
   assert.deepEqual(overwrite({ CommandLine: "a", command: "b" }), { CommandLine: "NEW" });
-
-  // A rewrite without a command would run the original one
-  const broken = { ...rewrite, rewrittenCommand: undefined } as unknown as PolicyDecision;
-  assert.match(
-    JSON.stringify(
-      formatHookOutput(parseHookInput({ tool_name: "Bash", tool_input: { command: "a" } }, "claude"), broken),
-    ),
-    /"deny"/,
-  );
 });
 
 test("a command that stands in two fields is rewritten in both", () => {
   const input = parseHookInput({ tool_name: "Bash", tool_input: { command: "npm i x", cmd: "npm i x" } });
   assert.deepEqual(input.commands, ["npm i x"]);
   const decision = evaluateCommand("npm i x", LINUX);
-  const output = JSON.stringify(formatHookOutput(input, decision));
+  const output = JSON.stringify(formatHookOutput(input, answerAgent(input, decision)));
   assert.equal(output.match(/export PATH=/g)?.length, 2, output);
   assert.doesNotMatch(output, /"npm i x"/);
 });

@@ -50,17 +50,17 @@ export function missingSafeChain(
 
 /** The first program that has no shim in a list. */
 function findUnshimmed({ invocations }: CommandAnalysis, shims: string[]): PackageInvocation | undefined {
-  return invocations.find((invocation) => !shims.includes(invocation.actualBinary.toLowerCase()));
+  return invocations.find((invocation) => !shims.includes(invocation.program.toLowerCase()));
 }
 
 /** It starts a program that Safe Chain does not cover, such as `pip3.12`. */
 export function missingShim(analysis: CommandAnalysis, info: SafeChainInstallInfo): string | null {
   const unshimmed = findUnshimmed(analysis, info.availableShims);
   if (!unshimmed) return null;
-  const { actualBinary, segment, tool } = unshimmed;
+  const { program, segment, tool } = unshimmed;
   return (
-    `[safe-chain-guard] Blocked unshimmed binary '${actualBinary}' ('${segment}'): ` +
-    `Aikido Safe Chain has no shim for '${actualBinary}' in ${info.shimsDir}. ` +
+    `[safe-chain-guard] Blocked unshimmed binary '${program}' ('${segment}'): ` +
+    `Aikido Safe Chain has no shim for '${program}' in ${info.shimsDir}. ` +
     `Use a shimmed binary (${info.availableShims.join(", ")}) or invoke 'safe-chain ${tool} ...' directly.`
   );
 }
@@ -77,7 +77,7 @@ export function missingGitBashShim(analysis: CommandAnalysis, info: SafeChainIns
   const unshimmed = findUnshimmed(analysis, info.posixShims ?? info.availableShims);
   if (!unshimmed) return null;
   return (
-    `[safe-chain-guard] Blocked on Windows Git Bash: no POSIX shim for '${unshimmed.actualBinary}' ` +
+    `[safe-chain-guard] Blocked on Windows Git Bash: no POSIX shim for '${unshimmed.program}' ` +
     `in '${info.posixShimsDir}'. ` +
     `Run 'safe-chain-guard install --claude' to regenerate the shims.`
   );

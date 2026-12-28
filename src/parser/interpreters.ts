@@ -56,10 +56,20 @@ export function findPythonTarget(args: string[]): PythonTarget | null {
   return null;
 }
 
+/** A package manager that is started as a file, so that no shim sees it. */
+export interface EntryPoint {
+  tool: string;
+  subcommand: string;
+  reason: string;
+}
+
 /** `python /usr/bin/pip install x`: a package manager as the script. */
-export function isManagerScript(script: string, args: string[]): boolean {
+export function findPythonEntryPoint(script: string, args: string[]): EntryPoint | null {
   const tool = normalizeExecutableName(script);
-  return hasPath(script) && PYTHON_MODULE_MANAGERS.has(tool) && detectSubcommand(tool, args) !== null;
+  if (!hasPath(script) || !PYTHON_MODULE_MANAGERS.has(tool)) return null;
+  const subcommand = detectSubcommand(tool, args);
+  const reason = `Running '${script}' through Python bypasses Safe Chain shims.`;
+  return subcommand ? { tool, subcommand, reason } : null;
 }
 
 const NODE_OPTIONS_WITH_VALUE = set("-r --require --import --loader -C --conditions --env-file");
@@ -70,17 +80,16 @@ function isManagerFile(text: string, tool: string): boolean {
 }
 
 /** `node /usr/lib/npm-cli.js install x`: the package manager without its shim. */
-export function findNodeEntryPoint(
-  args: string[],
-  budget: WorkBudget,
-): { tool: string; reason: string } | null {
+export function findNodeEntryPoint(args: string[], budget: WorkBudget): EntryPoint | null {
   for (const [at, arg] of args.entries()) {
     const tool = normalizeExecutableName(arg);
     if (isManagerFile(arg, tool)) {
       budget.spendOnSubcommand(args.length - at);
       const reason = `Invoking '${arg}' directly via Node bypasses Safe Chain shims.`;
-      if (tool === "corepack") return { tool: "npm", reason };
-      if (detectSubcommand(tool, args.slice(at + 1))) return { tool, reason };
+      const rest = args.slice(at + 1);
+      if (tool === "corepack") return { tool: "npm", subcommand: rest.join(" "), reason };
+      const subcommand = detectSubcommand(tool, rest);
+      if (subcommand) return { tool, subcommand, reason };
     }
     const isOption = arg.startsWith("-") || NODE_OPTIONS_WITH_VALUE.has(args[at - 1] ?? "");
     if (!isOption) return null;

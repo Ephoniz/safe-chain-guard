@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { analyzeCommand, splitAndTokenize } from "../../src/parser.ts";
+import { lex } from "../../src/lexer.ts";
+import { analyzeCommand } from "../../src/parser.ts";
 import { analyze, finding } from "../support/parser.ts";
 
 /** The parser as a whole: which installs are in a line, and how the line is cut into commands. */
@@ -58,23 +59,26 @@ test("texts about installs, and package managers that install nothing, are not t
 });
 
 test("redirections are left out of the words, quoted and escaped text stays", () => {
-  const tokens = (cmd: string): string[][] => splitAndTokenize(cmd).map((s) => s.tokens);
+  const tokens = (cmd: string): string[][] =>
+    lex(cmd, "bash").segments.map(({ words }) => words.map((word) => word.text));
+  const writesFile = (cmd: string): boolean | undefined =>
+    lex(cmd, "bash").segments[0]?.redirects.some((redirect) => redirect.writesFile);
   assert.deepEqual(tokens('pip install "requests>=2"'), [["pip", "install", "requests>=2"]]);
   assert.deepEqual(tokens("a 2>&1 b"), [["a", "b"]]);
   assert.deepEqual(tokens("a b2>f c"), [["a", "b2", "c"]]);
   assert.deepEqual(tokens("a > f; b"), [["a"], ["b"]]);
-  assert.equal(splitAndTokenize("a 2>&1 >/dev/null")[0]!.writesToFile, false);
-  assert.equal(splitAndTokenize("a > f")[0]!.writesToFile, true);
+  assert.equal(writesFile("a 2>&1 >/dev/null"), false);
+  assert.equal(writesFile("a > f"), true);
 });
 
 test("each command of a line keeps its words, variables and operator", () => {
   assert.deepEqual(
-    splitAndTokenize("a b; c").map((s) => s.precedingOperator),
+    lex("a b; c", "bash").segments.map((s) => s.precedingOperator),
     ["", ";"],
   );
   const seg = analyze("A=1 npm i x 2>&1 | tail").segments;
   assert.deepEqual(
-    seg.map((s) => [s.tokens, s.envAssignments, s.executable, s.args, s.precedingOperator]),
+    seg.map((s) => [s.tokens, s.envAssignments, s.program, s.args, s.precedingOperator]),
     [
       [["A=1", "npm", "i", "x"], ["A=1"], "npm", ["i", "x"], ""],
       [["tail"], [], "tail", [], "|"],

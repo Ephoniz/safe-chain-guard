@@ -1,19 +1,14 @@
-import { type AgentAnswer, answerAgent } from "../policy.ts";
-import type { EnforcementMode, HarnessKind, ParsedHookInput, PolicyDecision } from "../types.ts";
+import type { AgentAnswer } from "../policy.ts";
+import type { HarnessKind, ParsedHookInput } from "../types.ts";
 import { COMMAND_FIELDS } from "./input.ts";
 
-/** Writes the answer of the policy in the format that each agent expects from its hooks. */
+/** Writes an answer in the format that each agent expects from its hooks. */
 
 type Json = Record<string, unknown>;
 type Rewrite = Extract<AgentAnswer, { action: "rewrite" }>;
 
 /** The JSON for the agent, or null when the guard has nothing to say about this call. */
-export function formatHookOutput(
-  input: ParsedHookInput,
-  decision: PolicyDecision,
-  mode: EnforcementMode = "hybrid",
-): Json | null {
-  const answer = answerAgent(input, decision, mode);
+export function formatHookOutput(input: ParsedHookInput, answer: AgentAnswer): Json | null {
   if (answer.action === "pass") return null;
   if (answer.action === "deny") return formatDenyOutput(input.harness, answer.reason);
   return input.harness === "antigravity"

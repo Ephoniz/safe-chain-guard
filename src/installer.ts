@@ -1,4 +1,12 @@
-/** Puts our hooks in the settings of each agent, and takes them out again. */
+/**
+ * Puts our hooks in the settings of each agent, and takes them out again.
+ *
+ * - `installer/agents.ts`: the file and the tools of each agent. A new agent starts there.
+ * - `installer/hook-command.ts`: the command that the agent has to run.
+ * - `installer/settings-format.ts`: where that command goes in the settings.
+ * - `installer/settings-file.ts`: reads and writes the file, without losing what the user has in it.
+ * - `installer/mode.ts`: the mode of the hooks that are there now.
+ */
 import fs from "node:fs";
 import os from "node:os";
 import { AGENTS, getConfigPath } from "./installer/agents.ts";

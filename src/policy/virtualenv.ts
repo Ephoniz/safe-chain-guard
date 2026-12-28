@@ -30,7 +30,7 @@ export function leadingActivation(command: string, shell: ShellFlavor): string |
 }
 
 export function activatesVirtualenv(analysis: CommandAnalysis): boolean {
-  return analysis.segments.some(({ executable, args }) =>
-    [executable, ...args].some((word) => /(?:^|[\\/])activate(?:\.(?:ps1|bat|fish|csh))?$/i.test(word)),
+  return analysis.segments.some(({ program, args }) =>
+    [program, ...args].some((word) => /(?:^|[\\/])activate(?:\.(?:ps1|bat|fish|csh))?$/i.test(word)),
   );
 }

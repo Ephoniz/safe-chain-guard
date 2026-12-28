@@ -6,6 +6,14 @@ export function quote(text: string): string {
   return text.length > 200 ? `'${text.slice(0, 200)}...'` : `'${text}'`;
 }
 
+/**
+ * What a program means for the installs in the same command:
+ * - `plain`: an install that Safe Chain checks in full, or something that changes nothing, such as `cd app`.
+ * - `unusual`: may be there too, but it is more than a plain install.
+ * - `other`: may do anything, so the installs next to it are not rewritten.
+ */
+export type Verdict = "plain" | "unusual" | "other";
+
 export class Findings {
   readonly segments: ParsedSegment[] = [];
   readonly invocations: PackageInvocation[] = [];
@@ -13,48 +21,32 @@ export class Findings {
   readonly evasions: string[] = [];
   readonly warnings: string[] = [];
   opensInteractiveShell = false;
-  depthExceeded = false;
+  private readonly verdicts = new Set<Verdict>();
 
-  /** What runs next to the installs. `output`: only something that filters or stores their output. */
-  private alongside: "nothing" | "output" | "programs" = "nothing";
-  /** Nothing so far that a plain install would not have. */
-  private isPlain = true;
-
-  /** Something that cannot be checked runs, or something that must not run. */
-  refuse(reason: string): void {
+  /** Something runs that cannot be checked, or that must not run. */
+  refuse(reason: string): "other" {
     this.evasions.push(reason);
-    this.noteOtherProgram();
+    return "other";
   }
 
-  /** Something other than an install runs, or may run. */
-  noteOtherProgram(): void {
-    this.alongside = "programs";
-    this.isPlain = false;
-  }
-
-  /** The output goes to a filter or a file. */
-  noteOutputUse(): void {
-    if (this.alongside === "nothing") this.alongside = "output";
-  }
-
-  /** Allowed, but not part of a plain install. */
-  noteNotPlain(): void {
-    this.isPlain = false;
+  addVerdict(verdict: Verdict): void {
+    this.verdicts.add(verdict);
   }
 
   toAnalysis(): CommandAnalysis {
-    const installs = this.invocations.length > 0;
+    const isRefused = this.evasions.length > 0 || this.tampering.length > 0;
+    const installs = this.invocations.length > 0 && !isRefused;
+    // Without any verdict nothing is known, and then it is not alone
+    const installsAlone = installs && this.verdicts.size > 0 && !this.verdicts.has("other");
     return {
       segments: this.segments,
       invocations: this.invocations,
       tamperingReasons: this.tampering,
       evasionReasons: this.evasions,
       warnings: this.warnings,
-      isPurePackageCommand: installs && this.alongside === "nothing",
-      isPureWithSafeOutputPipe: installs && this.alongside !== "programs",
-      isSimpleInstall: installs && this.isPlain,
+      installsAlone,
+      isPlainInstall: installsAlone && !this.verdicts.has("unusual"),
       opensInteractiveShell: this.opensInteractiveShell,
-      depthExceeded: this.depthExceeded,
     };
   }
 }

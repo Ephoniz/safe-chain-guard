@@ -9,7 +9,6 @@ import {
   missingShim,
   unprotectedPath,
 } from "./policy/denials.ts";
-import { ensurePosixShims } from "./policy/git-bash-shims.ts";
 import { detectSafeChainInstall, isGitBash, safeChainRootOf, shimsFor } from "./policy/install.ts";
 import {
   buildPrefixAfterActivation,
@@ -18,7 +17,7 @@ import {
 } from "./policy/path-prefix.ts";
 import { isCurrentPathProtected } from "./policy/strict-path.ts";
 import { activatesVirtualenv, leadingActivation } from "./policy/virtualenv.ts";
-import { classifyPath, PROTECTED_LABEL } from "./protected.ts";
+import { classifyPath, PROTECTED_LABEL, withThisComputer } from "./protected.ts";
 import type {
   CommandAnalysis,
   EnforcementMode,
@@ -44,12 +43,10 @@ export { ensurePosixShims } from "./policy/git-bash-shims.ts";
 export { detectSafeChainInstall } from "./policy/install.ts";
 export {
   buildSafeChainPrefix,
-  prependSafeChainPath,
   stripExactSafeChainPrefix,
   toPosixPath,
 } from "./policy/path-prefix.ts";
 export { isCurrentPathProtected } from "./policy/strict-path.ts";
-export { normalizeTargetFilePath } from "./protected.ts";
 
 /** Everything that the answer depends on, apart from the command. */
 interface Setup {
@@ -104,64 +101,51 @@ function evaluateInstall(
   analysis: CommandAnalysis,
   setup: Setup,
 ): PolicyDecision {
-  const { mode, platform, shell, activation } = setup;
+  const { mode, platform, shell, info } = setup;
   const deny = (reason: string): PolicyDecision => ({ action: "deny", reason, analysis });
 
   const notCovered =
-    explicitBypass(analysis) ?? missingSafeChain(analysis, setup.info) ?? missingShim(analysis, setup.info);
+    explicitBypass(analysis) ??
+    missingSafeChain(analysis, info) ??
+    missingShim(analysis, info) ??
+    (isGitBash(platform, shell) ? missingGitBashShim(analysis, info) : null);
   if (notCovered) return deny(notCovered);
 
-  const usesGitBash = isGitBash(platform, shell);
-  const info = usesGitBash ? withGitBashShims(setup) : setup.info;
-  const notCoveredInGitBash = usesGitBash ? missingGitBashShim(analysis, info) : null;
-  if (notCoveredInGitBash) return deny(notCoveredInGitBash);
-
-  const programs = [...new Set(analysis.invocations.map((invocation) => invocation.actualBinary))];
-  // Any other command in the line could move the shims (`hash -p`, `printf -v PATH`, a sourced file)
-  const isAlone = analysis.isPurePackageCommand || analysis.isPureWithSafeOutputPipe;
-  const shimsComeFirst = isWrapped || isPathReady(programs, { ...setup, info });
-  if (shimsComeFirst && !activatesVirtualenv(analysis)) {
-    return isAlone ? { action: "allow", analysis } : deny(COMPOUND_REASON);
-  }
-
+  const programs = [...new Set(analysis.invocations.map(({ program }) => program))];
   const installs = analysis.invocations.map(({ tool, subcommand }) => `${tool} ${subcommand}`);
   const summary = [...new Set(installs)].join(", ");
-  if (mode === "strict") return deny(unprotectedPath(summary, shimsFor(info, platform, shell).folder, info));
-  if (!isAlone) return deny(COMPOUND_REASON);
+  const shimsComeFirst = (isWrapped || isPathReady(programs, setup)) && !activatesVirtualenv(analysis);
+  if (mode === "strict" && !shimsComeFirst) {
+    return deny(unprotectedPath(summary, shimsFor(info, platform, shell).folder, info));
+  }
+  // Any other command in the line could move the shims (`hash -p`, `printf -v PATH`, a sourced file)
+  if (!analysis.installsAlone) return deny(COMPOUND_REASON);
+  return shimsComeFirst
+    ? { action: "allow", analysis }
+    : rewriteInstall(command, programs, summary, analysis, setup);
+}
 
+function rewriteInstall(
+  command: string,
+  programs: string[],
+  summary: string,
+  analysis: CommandAnalysis,
+  { info, shell, platform, activation }: Setup,
+): PolicyDecision {
   const notes = analysis.warnings.map((warning) => ` Note: ${warning}`).join("");
-  const reason = `[safe-chain-guard] Prepended Aikido Safe Chain shims & bin to PATH for: ${summary}.${notes}`;
   const buildPrefix = activation ? buildPrefixAfterActivation : buildSafeChainPrefix;
   return {
     action: "rewrite",
-    reason,
+    reason: `[safe-chain-guard] Prepended Aikido Safe Chain shims & bin to PATH for: ${summary}.${notes}`,
     rewrittenCommand: activation + buildPrefix(info, shell, programs, platform) + command,
     // The activation is a script in the workspace, and Safe Chain does not check it
-    analysis: activation ? { ...analysis, isPurePackageCommand: false, isSimpleInstall: false } : analysis,
+    analysis: activation ? { ...analysis, isPlainInstall: false } : analysis,
   };
 }
 
 function analyze(command: string, { info, platform, shell, options }: Setup): CommandAnalysis {
-  return analyzeCommand(command, shell, {
-    platform,
-    homeDir: options.homeDir,
-    cwd: options.cwd,
-    guardRootDir: options.guardRootDir,
-    nodeExecPath: options.nodeExecPath,
-    safeChainRoot: safeChainRootOf(info, platform),
-    shimsDir: info.shimsDir,
-    posixShimsDir: info.posixShimsDir,
-    binDir: info.binDir,
-  });
-}
-
-/**
- * `safe-chain-guard install` makes the shims for Git Bash, and the hook passes what it found on disk in
- * `safeChainInfo`. Only a caller that passes nothing gets missing shims made here.
- */
-function withGitBashShims({ info, options }: Setup): SafeChainInstallInfo {
-  if (info.hasPosixShims || options.safeChainInfo || !ensurePosixShims(info)) return info;
-  return { ...info, hasPosixShims: true, posixShims: info.availableShims };
+  const safeChainRoot = safeChainRootOf(info, platform);
+  return analyzeCommand(command, shell, { ...options, ...info, platform, safeChainRoot });
 }
 
 /** Whether PATH has the shims first without our help. Only strict mode looks at it. */
@@ -175,15 +159,9 @@ function isPathReady(programs: string[], setup: Setup): boolean {
 
 /** Edit tools may not change Safe Chain, the hooks of an agent, registry settings or this guard. */
 export function evaluateFileWrite(filePaths: string[], options: PolicyOptions = {}): PolicyDecision {
-  const platform = options.platform ?? process.platform;
-  const context = {
-    platform,
-    homeDir: options.homeDir ?? os.homedir(),
-    cwd: options.cwd,
-    guardRootDir: options.guardRootDir,
-    nodeExecPath: options.nodeExecPath,
-    safeChainRoot: options.safeChainInfo && safeChainRootOf(options.safeChainInfo, platform),
-  };
+  const { safeChainInfo, platform = process.platform } = options;
+  const safeChainRoot = safeChainInfo && safeChainRootOf(safeChainInfo, platform);
+  const context = withThisComputer({ ...options, safeChainRoot });
   for (const filePath of filePaths) {
     const hit = classifyPath(filePath, context);
     if (hit?.relation === "inside") {

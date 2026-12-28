@@ -8,6 +8,7 @@ import {
   installHooks,
   uninstallHooks,
 } from "../../src/installer.ts";
+import { evaluateFileWrite } from "../../src/policy.ts";
 import type { HarnessKind } from "../../src/types.ts";
 import { AGENTS } from "../support/agents.ts";
 import { installSafeChain, withTempFolder } from "../support/folders.ts";
@@ -113,5 +114,14 @@ test("Git Bash shims are made on Windows, for Claude Code only", () => {
 test("the hook of Antigravity runs for every tool that writes files", () => {
   for (const name of ["write_file", "edit_file", "write_to_file", "replace_file_content"]) {
     assert.match(name, new RegExp(`^(?:${ANTIGRAVITY_FILE_MATCHER})$`));
+  }
+});
+
+test("the file with the hooks of each agent is protected", () => {
+  // Two lists name these files: where to install, in installer/agents.ts, and what to protect
+  const homeDir = path.resolve("home", "pam");
+  for (const agent of AGENTS) {
+    const file = getConfigPath(agent, homeDir);
+    assert.match(evaluateFileWrite([file], { homeDir }).reason ?? "", /protected agent hook config/, file);
   }
 });

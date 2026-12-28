@@ -61,6 +61,22 @@ test("safe mode is installed by flag, survives a reinstall and reaches the hook"
   });
 });
 
+test("check with an agent reports what that agent is told", () => {
+  withGuard((_home, cli) => {
+    const check = (...args: string[]): unknown[] => {
+      const { status, out } = cli(["check", "--shell", "bash", ...args]);
+      const { action, permission, rewrittenCommand } = JSON.parse(out) as Record<string, unknown>;
+      return [status, action, permission, rewrittenCommand === null];
+    };
+    assert.deepEqual(check("npm install x", "--harness", "claude"), [0, "rewrite", "ask", false]);
+    assert.deepEqual(check("npm install x", "--harness", "codex"), [0, "rewrite", "allow", false]);
+    // Codex hooks cannot ask, and do not see what is typed into a shell
+    assert.deepEqual(check("npx x", "--harness", "codex", "--mode", "safe"), [2, "deny", null, true]);
+    assert.deepEqual(check("bash", "--harness", "codex"), [2, "deny", null, true]);
+    assert.deepEqual(check("bash", "--harness", "claude"), [0, "allow", null, true]);
+  });
+});
+
 test("check reports the decision and exits with 2 on a denial", () => {
   withGuard((_home, cli) => {
     const check = (...args: string[]): { status: number | null; json: Record<string, unknown> } => {

@@ -3,7 +3,6 @@
  *
  * A new command or option of a known manager is one word in its lists. A new manager needs:
  * - a record here, in `MANAGERS`, or in `DIRECT_EXEC_TOOLS` when it only runs packages;
- * - its name in `MANAGER_NAMES` of `parser/names.ts`;
  * - the options and variables that redirect it, in `redirecting-options.ts` and `redirecting-settings.ts`;
  * - its registry settings file in `protected/names.ts`.
  * Safe Chain has to support it too: without a shim every install with it is denied.
@@ -44,7 +43,7 @@ const NPM: PackageManager = {
     hlep help-search explain why fund uninstall un unlink remove rm r prune root prefix bin docs home repo
     bugs issues owner author access token team org profile deprecate undeprecate dist-tag dist-tags ping
     search s se find star stars unstar diff doctor query sbom shrinkwrap completion edit hook stage trust
-    llms`),
+    llms pkg`),
   valueOptions: set(`--prefix -c -w --workspace --loglevel --registry --cache --userconfig --globalconfig
     --omit --include --tag --location --otp --scope --script-shell --node-options`),
   switches: set(`-g --global -f --force -s --silent -d -dd -ddd --verbose -q --quiet --yes -y --no --ws -ws

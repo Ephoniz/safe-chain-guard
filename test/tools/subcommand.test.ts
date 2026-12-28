@@ -99,8 +99,8 @@ test("every command that fetches nothing passes, and unknown npm, pip, uv, poetr
 test("some commands install only with a certain second word", () => {
   const table: Record<string, [installs: string, harmless: string]> = {
     npm: [
-      "audit fix|cache add x|pkg set scripts.preinstall=x|init vite|innit vite",
-      "audit signatures|cache clean|pkg get scripts|pkg set name=x|pkg delete scripts.x|run install|run-script ci|run fix",
+      "audit fix|cache add x|init vite|innit vite",
+      "audit signatures|cache clean|pkg get scripts|pkg set name=x|pkg set scripts.x=y|pkg delete scripts.x|run install|run-script ci|run fix",
     ],
     pnpm: [
       "env use 22|env add 22|runtime set node|rt use 22|recursive add x|multi install|m update|-r add x",

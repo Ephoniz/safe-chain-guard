@@ -3,28 +3,27 @@ import {
   detectSubcommand,
   findNonRegistrySource,
   findUnsafeInstallFlag,
+  hasPlainArguments,
   isHelpOrVersionOnly,
-  isSimpleInstall,
   PYTHON_MODULE_MANAGERS,
   subcommandIndex,
 } from "../tools.ts";
 import type { CommandFacts } from "./command-facts.ts";
-import type { Findings } from "./findings.ts";
+import type { Findings, Verdict } from "./findings.ts";
 import { findInstallBehindManager } from "./hidden-installs.ts";
-import { findPythonTarget, isManagerScript } from "./interpreters.ts";
+import { type EntryPoint, findPythonEntryPoint, findPythonTarget } from "./interpreters.ts";
 import { describeEntryPoint, describeInstall, type Install } from "./invocations.ts";
 import { baseName, hasPath, isComputed, normalizeExecutableName } from "./names.ts";
 import { isAliasEscape, readsPipe, type StartedCall } from "./program-call.ts";
 import { set } from "./programs.ts";
 
 /** `npm install x` */
-export function readPackageManager(call: StartedCall, facts: CommandFacts, findings: Findings): void {
+export function readPackageManager(call: StartedCall, facts: CommandFacts, findings: Findings): Verdict {
   const { name: tool, program, args, argTexts, via } = call;
   const subcommandAt = subcommandIndex(tool, argTexts);
   const subcommandWord = args[subcommandAt];
   if (subcommandWord && isComputed(subcommandWord) && !via.has("safe-chain")) {
-    findings.refuse(`Subcommand '${subcommandWord.raw}' of ${tool} cannot be verified.`);
-    return;
+    return findings.refuse(`Subcommand '${subcommandWord.raw}' of ${tool} cannot be verified.`);
   }
   const subcommand = detectSubcommand(tool, argTexts);
   if (subcommand) {
@@ -32,35 +31,32 @@ export function readPackageManager(call: StartedCall, facts: CommandFacts, findi
       tool,
       subcommand,
       args: argTexts,
-      actualBinary: via.has("corepack") ? "corepack" : baseName(program.text),
+      program: via.has("corepack") ? "corepack" : baseName(program.text),
       label: program.text,
       isEscaped: isAliasEscape(call),
-      isPlain: program.raw === tool && !args.some(isComputed),
+      isReadable: program.raw === tool && !args.some(isComputed),
     };
-    addInstall(call, install, facts, findings);
-    return;
+    return addInstall(call, install, facts, findings);
   }
-  // `./npm --version` still runs a file from the workspace
-  if (isHelpOrVersionOnly(argTexts) && !hasPath(program.text)) findings.noteNotPlain();
-  else findings.noteOtherProgram();
   const evasion = findInstallBehindManager(call, subcommandAt, facts);
-  if (evasion) findings.refuse(evasion);
+  if (evasion) return findings.refuse(evasion);
+  // `./npm --version` still runs a file from the workspace
+  return isHelpOrVersionOnly(argTexts) && !hasPath(program.text) ? "unusual" : "other";
 }
 
 /** `python -m pip install x`, and Python itself */
-export function readPython(call: StartedCall, facts: CommandFacts, findings: Findings): void {
+export function readPython(call: StartedCall, facts: CommandFacts, findings: Findings): Verdict {
   const { segment, argTexts } = call;
   const target = findPythonTarget(argTexts);
-  if (target && "script" in target && isManagerScript(target.script, target.args)) {
-    const reason = `Running '${target.script}' through Python bypasses Safe Chain shims.`;
-    addEntryPoint(call, normalizeExecutableName(target.script), reason, findings);
-    return;
-  }
+  const entryPoint = target && "script" in target ? findPythonEntryPoint(target.script, target.args) : null;
+  if (entryPoint) return addEntryPoint(call, entryPoint, findings);
   if (argTexts.length === 0 && segment.stdin.length === 0 && !readsPipe(segment)) {
     findings.opensInteractiveShell = true;
   }
-  if (target && "module" in target) readPythonModule(call, target.module, target.args, facts, findings);
-  else findings.noteOtherProgram();
+  if (target && "module" in target) {
+    return readPythonModule(call, target.module, target.args, facts, findings);
+  }
+  return "other";
 }
 
 function readPythonModule(
@@ -69,50 +65,48 @@ function readPythonModule(
   args: string[],
   facts: CommandFacts,
   findings: Findings,
-): void {
+): Verdict {
   const { program, segment, argTexts } = call;
   const tool = normalizeExecutableName(module.split(".")[0] ?? "");
   const subcommand = PYTHON_MODULE_MANAGERS.has(tool) ? detectSubcommand(tool, args) : null;
-  if (!subcommand) {
-    findings.noteOtherProgram();
-    return;
-  }
+  if (!subcommand) return "other";
   if (/[.$`]/.test(module)) {
-    addEntryPoint(call, tool, `Module '${module}' bypasses Safe Chain shims.`, findings);
-    return;
+    const reason = `Module '${module}' bypasses Safe Chain shims.`;
+    return addEntryPoint(call, { tool, subcommand, reason }, findings);
   }
   const texts = new Set(args);
-  const isReadable = !segment.words.some((word) => isComputed(word) && texts.has(word.text));
+  const hasComputed = segment.words.some((word) => isComputed(word) && texts.has(word.text));
   const install = {
     tool,
     subcommand,
     args,
-    actualBinary: baseName(program.text),
+    program: baseName(program.text),
     label: `${program.text} -m ${tool}`,
     isEscaped: program.raw.startsWith("\\"),
-    isPlain: /^python3?$/.test(program.raw) && argTexts[0] === "-m" && isReadable,
+    isReadable: /^python3?$/.test(program.raw) && argTexts[0] === "-m" && !hasComputed,
   };
-  addInstall(call, install, facts, findings);
+  return addInstall(call, install, facts, findings);
 }
 
 const COREPACK_DOWNLOADS = set("use up install prepare hydrate pack");
 
 /** Commands of corepack itself. `corepack pnpm add x` was already read as `pnpm`. */
-export function readCorepack({ program, segment, argTexts }: StartedCall, findings: Findings): void {
-  findings.noteOtherProgram();
+export function readCorepack({ program, segment, argTexts }: StartedCall, findings: Findings): Verdict {
   const subcommand = argTexts.find((arg) => !arg.startsWith("-"))?.toLowerCase();
-  if (subcommand === undefined || !COREPACK_DOWNLOADS.has(subcommand)) return;
-  findings.invocations.push({
-    tool: "corepack",
-    actualBinary: "corepack",
-    rawExecutable: program.text,
-    subcommand,
-    segment: segment.raw,
-    isExplicitBypass: false,
-  });
+  if (subcommand !== undefined && COREPACK_DOWNLOADS.has(subcommand)) {
+    findings.invocations.push({
+      tool: "corepack",
+      program: "corepack",
+      written: program.text,
+      subcommand,
+      segment: segment.raw,
+      isExplicitBypass: false,
+    });
+  }
+  return "other";
 }
 
-function addInstall(call: StartedCall, install: Install, facts: CommandFacts, findings: Findings): void {
+function addInstall(call: StartedCall, install: Install, facts: CommandFacts, findings: Findings): Verdict {
   const { tampering, warnings, invocations } = findings;
   const { raw, substitutions } = call.segment;
   const flag = findUnsafeInstallFlag(install.tool, install.args);
@@ -127,13 +121,13 @@ function addInstall(call: StartedCall, install: Install, facts: CommandFacts, fi
       `'${source}' does not come from a package registry, so Safe Chain may not be able to check it.`,
     );
   }
-  if (!install.isPlain || !isSimpleInstall(install.tool, install.args)) findings.noteNotPlain();
   // `safe-chain npm i x` is checked already: there is nothing to rewrite
   if (!call.via.has("safe-chain")) invocations.push(describeInstall(call, install, facts.folders));
+  return install.isReadable && hasPlainArguments(install.tool, install.args) ? "plain" : "unusual";
 }
 
 /** A package manager started as a file, which no shim can see. */
-export function addEntryPoint(call: StartedCall, tool: string, reason: string, findings: Findings): void {
-  findings.noteNotPlain();
-  findings.invocations.push(describeEntryPoint(call, tool, reason));
+export function addEntryPoint(call: StartedCall, entryPoint: EntryPoint, findings: Findings): Verdict {
+  findings.invocations.push(describeEntryPoint(call, entryPoint));
+  return "unusual";
 }

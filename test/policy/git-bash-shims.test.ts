@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { evaluateCommand } from "../../src/policy.ts";
+import { detectSafeChainInstall, ensurePosixShims, evaluateCommand } from "../../src/policy.ts";
 import type { PolicyOptions } from "../../src/types.ts";
 import { WINDOWS } from "../support/computers.ts";
 import { withTempFolder } from "../support/folders.ts";
@@ -30,7 +30,7 @@ test("a tool without a shim for Git Bash is denied", () => {
   assert.match(reason, /POSIX shim/);
 });
 
-test("missing shims are made on the first install", () => {
+test("missing shims are reported, not made while deciding", () => {
   withTempFolder((home) => {
     const root = path.join(home, ".safe-chain");
     for (const d of ["bin", "shims"]) fs.mkdirSync(path.join(root, d), { recursive: true });
@@ -40,11 +40,10 @@ test("missing shims are made on the first install", () => {
       evaluateCommand("npm install x", { platform: "win32", homeDir: home, ...(shell && { shell }) });
     assert.match(run().rewrittenCommand!, /^Remove-Item Function:/); // PowerShell unless told otherwise
     assert.equal(fs.existsSync(path.join(root, "posix-shims")), false);
-    assert.match(run("bash").rewrittenCommand!, /posix-shims/);
-    assert.equal(fs.existsSync(path.join(root, "posix-shims", "npm")), true);
-
-    fs.rmSync(path.join(root, "posix-shims"), { recursive: true });
-    fs.writeFileSync(path.join(root, "posix-shims"), "in the way");
     assert.match(run("bash").reason!, /POSIX shims not found/);
+    assert.equal(fs.existsSync(path.join(root, "posix-shims")), false);
+
+    assert.equal(ensurePosixShims(detectSafeChainInstall(home, "win32")), true);
+    assert.match(run("bash").rewrittenCommand!, /posix-shims/);
   });
 });

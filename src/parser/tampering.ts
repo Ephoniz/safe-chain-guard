@@ -4,7 +4,7 @@ import { PROTECTED_LABEL } from "../protected.ts";
 import { ALL_PACKAGE_MANAGERS, changesRegistryConfig } from "../tools.ts";
 import { quote } from "./findings.ts";
 import { findPythonTarget } from "./interpreters.ts";
-import { isPythonBinary } from "./names.ts";
+import { isPythonBinary, normalizeExecutableName } from "./names.ts";
 import { type ProgramCall, type StartedCall, startsProgram } from "./program-call.ts";
 import { MAY_NAME_PROTECTED, NOT_SEARCHED, set } from "./programs.ts";
 import { changesFileOfNeighbour, changesProtectedFile } from "./protected-files.ts";
@@ -54,7 +54,7 @@ function wordsOfProgram({ segment, name }: ProgramCall): Word[] {
 /** `safe-chain teardown`, `npx safe-chain uninstall` */
 function removesSafeChain(call: ProgramCall): string | null {
   const words = lowerCased(wordsOfProgram(call).map((word) => word.text));
-  const at = words.findIndex((word) => /(?:^|[\\/])safe-chain(?:\.exe|\.cmd)?$/.test(word));
+  const at = words.findIndex((word) => normalizeExecutableName(word) === "safe-chain");
   const removes = words.slice(at + 1).some((word) => /^(?:uninstall|remove|teardown)$/.test(word));
   return at >= 0 && removes ? `Attempted to disable Aikido Safe Chain via ${quote(call.segment.raw)}.` : null;
 }
