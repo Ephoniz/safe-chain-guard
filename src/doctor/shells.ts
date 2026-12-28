@@ -1,5 +1,7 @@
 /** What would an agent run when it asks for npm? Its shell does not read the profile of the user. */
+import path from "node:path";
 import { toPosixPath } from "../policy.ts";
+import { normalizeForComparison, resolveRealPathBestEffort } from "../protected.ts";
 import type { DoctorCheckResult, SafeChainInstallInfo } from "../types.ts";
 import type { Machine } from "./machine.ts";
 import { findOnWindowsPath, lookUp, WINDOWS_POWERSHELL } from "./machine.ts";
@@ -9,9 +11,14 @@ const GIT_BASH_LOCATIONS = [
   "C:\\Program Files\\Git\\usr\\bin\\bash.exe",
 ];
 
-function isSafeChainShimPath(resolvedPath: string): boolean {
-  const normalized = resolvedPath.toLowerCase().replace(/\\/g, "/");
-  return ["/.safe-chain/shims/", "/.safe-chain/posix-shims/"].some((dir) => normalized.includes(dir));
+/**
+ * Is this program in this folder? Any folder can be called `.safe-chain/shims`, also one in a repository,
+ * so the name is not enough. Links are followed: PATH can hold another name of the right folder.
+ */
+function isInFolder(program: string, folder: string, platform: NodeJS.Platform): boolean {
+  const realFolder = (dir: string): string =>
+    normalizeForComparison(resolveRealPathBestEffort(dir), platform);
+  return path.isAbsolute(program) && realFolder(path.dirname(program)) === realFolder(folder);
 }
 
 interface ShellAdvice {
@@ -36,14 +43,13 @@ const SH_ADVICE: ShellAdvice = {
   name: "Non-interactive sh npm resolution",
   npmNotFound: "npm not found in non-interactive sh",
   whyBypassed: "Non-interactive sh/bash skips ~/.bashrc and ~/.zshrc shell wrappers.",
-  fix:
-    "Use safe-chain-guard in hybrid mode " + "OR prepend ~/.safe-chain/shims and ~/.safe-chain/bin to PATH.",
+  fix: "Use safe-chain-guard in hybrid mode OR prepend ~/.safe-chain/shims and ~/.safe-chain/bin to PATH.",
 };
 
-function checkNpmResolution(npmPath: string, advice: ShellAdvice): DoctorCheckResult {
+function checkNpmResolution(npmPath: string, isShim: boolean, advice: ShellAdvice): DoctorCheckResult {
   const { name } = advice;
   if (!npmPath) return { name, status: "warn", summary: advice.npmNotFound };
-  if (isSafeChainShimPath(npmPath)) {
+  if (isShim) {
     return { name, status: "pass", summary: `Intercepted by Safe Chain shim (${npmPath})` };
   }
   return {
@@ -81,9 +87,11 @@ function checkGitBash(safeChain: SafeChainInstallInfo, machine: Machine): Doctor
     };
   }
 
-  const safeChainDirs = `${toPosixPath(safeChain.posixShimsDir)}:${toPosixPath(safeChain.binDir)}`;
-  const npm = lookUp(machine, gitBash, ["-c", `export PATH='${safeChainDirs}':"$PATH" && command -v npm`]);
-  if (npm.ok && isSafeChainShimPath(npm.location)) {
+  const shimsDir = toPosixPath(safeChain.posixShimsDir);
+  const safeChainDirs = `${shimsDir}:${toPosixPath(safeChain.binDir)}`;
+  const quotedDirs = `'${safeChainDirs.replaceAll("'", `'\\''`)}'`;
+  const npm = lookUp(machine, gitBash, ["-c", `export PATH=${quotedDirs}:"$PATH" && command -v npm`]);
+  if (npm.ok && npm.location === `${shimsDir}/npm`) {
     return { name, status: "pass", summary: `Git Bash resolves npm -> ${npm.location}` };
   }
   return {
@@ -105,7 +113,11 @@ export function checkWindowsShells(
   ]);
   const binary = findOnWindowsPath(["safe-chain.exe", "safe-chain.cmd"], machine.envPath);
   return [
-    checkNpmResolution(npm.location, POWERSHELL_ADVICE),
+    checkNpmResolution(
+      npm.location,
+      isInFolder(npm.location, safeChain.shimsDir, "win32"),
+      POWERSHELL_ADVICE,
+    ),
     checkBinaryOnPath(binary, {
       summary: "safe-chain.exe is NOT on non-interactive PATH",
       detail:
@@ -117,11 +129,15 @@ export function checkWindowsShells(
   ];
 }
 
-export function checkUnixShell(machine: Machine): DoctorCheckResult[] {
+export function checkUnixShell(
+  safeChain: SafeChainInstallInfo,
+  platform: NodeJS.Platform,
+  machine: Machine,
+): DoctorCheckResult[] {
   const npm = lookUp(machine, "/bin/sh", ["-c", "command -v npm 2>/dev/null || true"]);
   const binary = lookUp(machine, "/bin/sh", ["-c", "command -v safe-chain 2>/dev/null || true"]);
   return [
-    checkNpmResolution(npm.location, SH_ADVICE),
+    checkNpmResolution(npm.location, isInFolder(npm.location, safeChain.shimsDir, platform), SH_ADVICE),
     checkBinaryOnPath(binary.location, {
       summary: "safe-chain binary not on non-interactive PATH",
       remediation: "safe-chain-guard hybrid mode prepends both shims and bin automatically.",

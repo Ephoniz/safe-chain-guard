@@ -40,7 +40,7 @@
     "test": "node --test test/*.test.ts",
     "check": "npm run lint && npm run typecheck && npm run build && npm test",
     "doctor": "node dist/cli.js doctor",
-    "fuzz": "node scripts/fuzz-parser.mjs",
+    "fuzz": "npm run -s build && node scripts/fuzz-parser.mjs",
     "mutate": "node scripts/mutate.mjs",
     "compare": "node scripts/compare.mjs"
   },

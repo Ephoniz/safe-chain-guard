@@ -53,7 +53,7 @@ function caret(reader: Reader): boolean {
   if (reader.next === "\n") {
     reader.skip(2);
   } else if (reader.next === "\r") {
-    reader.skip(3);
+    reader.skip(reader.lookingAt("^\r\n") ? 3 : 2);
   } else {
     reader.word.quoted = true;
     reader.take(2, reader.next);

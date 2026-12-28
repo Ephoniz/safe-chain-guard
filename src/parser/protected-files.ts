@@ -1,126 +1,107 @@
 /** Whether a program would change a protected file that its arguments name. */
 import type { Word } from "../lexer.ts";
-import { type PathHit, PROTECTED_FRAGMENT, PROTECTED_LABEL } from "../protected.ts";
-import { ALL_PACKAGE_MANAGERS } from "../tools.ts";
-import { quote } from "./findings.ts";
-import { isPythonBinary, normalizeExecutableName, withoutTrailingSlashes } from "./names.ts";
-import { type ProgramCall, type StartedCall, startsProgram } from "./program-call.ts";
 import {
-  DESTROYERS,
-  EXTRACTORS,
-  FILE_PLACERS,
-  INTERPRETERS,
-  MOVERS,
-  MUTATORS,
-  PLAIN_COPIERS,
-  READERS,
-  set,
-} from "./programs.ts";
+  HOOK_FILES,
+  type PathHit,
+  PROTECTED_FRAGMENT,
+  PROTECTED_LABEL,
+  type ProtectedKind,
+} from "../protected.ts";
+import { codeChangesFiles, joinPaths } from "./code.ts";
+import { type Effect, findEffect, writesInto } from "./effects.ts";
+import { quote } from "./findings.ts";
+import { isPythonBinary, withoutTrailingSlashes } from "./names.ts";
+import type { StartedCall } from "./program-call.ts";
+import { CHANGE_FOLDERS, INTERPRETERS, PLAIN_COPIERS, set } from "./programs.ts";
 import type { ProtectedPaths } from "./protected-paths.ts";
 
 const HOOK_CONFIG: PathHit = { kind: "hook-config", relation: "inside" };
 
-export function changesProtectedFile(call: ProgramCall, paths: ProtectedPaths): string | null {
-  if (!startsProgram(call) || onlyReads(call)) return null;
+export function changesProtectedFile(call: StartedCall, paths: ProtectedPaths): string | null {
   const runsCode = INTERPRETERS.has(call.name) || isPythonBinary(call.name);
-  const effect = describeEffect(call);
-  for (const word of call.args) {
-    const hit =
-      runsCode && looksLikeCode(word.text)
-        ? findChangeInCode(word.text)
-        : findChange(word, call.name, effect, paths);
-    if (hit) {
-      const command = quote(call.segment.raw);
-      return `Attempted to modify a ${PROTECTED_LABEL[hit.kind]} via ${command}. Only reading it is allowed.`;
-    }
+  if (runsCode && call.segment.stdin.some(changesProtectedFileInCode)) return describe(HOOK_CONFIG, call);
+  const effect = findEffect(call);
+  for (const word of effect?.targets ?? []) {
+    const isCode = runsCode && /[\s(]/.test(word.text) && word.text.length > 20;
+    if (isCode && changesProtectedFileInCode(word.text)) return describe(HOOK_CONFIG, call);
+    const hit = effect && !isCode ? findChange(word, effect, call, paths) : null;
+    if (hit) return describe(hit, call);
   }
   return null;
 }
 
-function onlyReads({ name, argTexts }: StartedCall): boolean {
-  if (name === "find") return !argTexts.some((arg) => /^-(?:delete|exec|execdir|ok|fprint)/.test(arg));
-  if (name === "sed" || name === "awk" || name === "gawk") {
-    return !argTexts.some((arg) => /^-[a-zA-Z]*i|^--in-place/.test(arg));
+/** They take the names of files from the pipe. */
+const NAME_READERS = set("xargs parallel");
+/** `[System.IO.File]::Delete`, but not `::ReadAllText` */
+const FILE_METHOD = /^\[(?:System\.)?IO\.(?:File|Directory)\]::(?!Read|Exists|Get|Enumerate)/i;
+
+/** `ls x | xargs rm`, `Get-Item x | Remove-Item`, `Remove-Item (Get-Item x)`, `[IO.File]::Delete("x")` */
+export function changesFileOfNeighbour(
+  previous: StartedCall,
+  call: StartedCall,
+  paths: ProtectedPaths,
+): string | null {
+  const { segment, dialect } = call;
+  const isPowershell = dialect === "powershell";
+  // `ls x | xargs -I{} cp {} backup` only reads them
+  const takesNames = NAME_READERS.has(call.name) && !call.argTexts.some((arg) => PLAIN_COPIERS.has(arg));
+  const isChanger =
+    (takesNames && findEffect(call)?.changes) || (isPowershell && CHANGE_FOLDERS.has(call.name));
+  const isPiped = segment.precedingOperator === "|" && isChanger;
+  const changesResult = CHANGE_FOLDERS.has(previous.name) || FILE_METHOD.test(previous.program.text);
+  const isInParentheses = isPowershell && segment.precedingOperator === "(" && changesResult;
+  const names = isPiped ? previous.args : isInParentheses ? [call.program, ...call.args] : [];
+  for (const name of names) {
+    const word = { ...name, text: name.text.replace(/,$/, "") };
+    const hit = findChange(word, writesInto([word], [word]), call, paths);
+    if (hit) return describe(hit, call);
   }
-  return READERS.has(name) || name === "safe-chain";
+  return null;
 }
 
-/** What a program does to the files in its arguments. */
-interface Effect {
-  /** Deletes, moves or takes over whole folders. */
-  destroys: boolean;
-  /** Changes the files it names. */
-  changes: boolean;
-  /** Moves the files it names into the last one. */
-  moves: boolean;
-  /** Reads the first operand and writes the second one, and nothing else. */
-  copiesOneFile: boolean;
-  /** The arguments that are not options. */
-  operands: Word[];
+function describe({ kind }: PathHit, { segment }: StartedCall): string {
+  const command = quote(segment.raw);
+  return `Attempted to modify a ${PROTECTED_LABEL[kind]} via ${command}. Only reading it is allowed.`;
 }
 
-/** Names that are also common arguments or options of other programs: `timeout 5 make install`. */
-const AMBIGUOUS_NAMES = set("install patch link sc si ac ni sed");
-
-function describeEffect({ name, args, segment }: StartedCall): Effect {
-  const operands = args.filter((arg) => !arg.text.startsWith("-"));
-  // Any word can be the program that does the work: `timeout 5 rm x`, `xargs rm`
-  const names = segment.words.map((word) => normalizeExecutableName(word.text));
-  const isManager = ALL_PACKAGE_MANAGERS.has(name); // `npm rm x` removes a package, not a file
-  const destroys = name === "find" || (!isManager && names.some((word) => DESTROYERS.has(word)));
-  const startsMutator = names.some((word) => MUTATORS.has(word) && !AMBIGUOUS_NAMES.has(word));
-  return {
-    destroys,
-    changes: destroys || MUTATORS.has(name) || (!isManager && startsMutator),
-    moves: names.some((word) => MOVERS.has(word)),
-    copiesOneFile: PLAIN_COPIERS.has(name) && operands.length === 2 && args.every(isPlainCopyArgument),
-    operands,
-  };
+function changesProtectedFileInCode(code: string): boolean {
+  return PROTECTED_FRAGMENT.test(joinPaths(code)) && codeChangesFiles(code);
 }
 
-/** `cp -l` and others do more than copying. */
-function isPlainCopyArgument({ text }: Word): boolean {
-  return !text.startsWith("-") || /^-[afprRv]+$/.test(text) || /^-(?:recurse|force)$/i.test(text);
+/** Whether the program may do this to that kind of file, although it is protected. */
+function isAllowed(kind: ProtectedKind, { changes }: Effect, { name, argTexts }: StartedCall): boolean {
+  // `node <guard>/dist/cli.js doctor`: an unknown program may name these files
+  if (!changes) return kind === "guard" || kind === "node" || kind === "remote";
+  // `git checkout -- .npmrc` brings back the version of the project
+  const isVersioned = name === "git" && argTexts.some((arg) => /^(?:checkout|restore|rm|mv)$/.test(arg));
+  return kind === "project-config" && isVersioned;
 }
 
-function looksLikeCode(text: string): boolean {
-  return text.length > 20 && /[\s(]/.test(text);
-}
-
-function findChangeInCode(code: string): PathHit | null {
-  const writes = /write|unlink|rename|remove|rm|open\s*\([^)]*["'][wax]|copy|append|truncate/i;
-  return PROTECTED_FRAGMENT.test(code) && writes.test(code) ? HOOK_CONFIG : null;
-}
-
-/** Files that programs may name, as long as they do not change them: `node <guard>/dist/cli.js doctor`. */
-const USED_BY_NAME = set("guard node remote");
-
-function findChange(word: Word, program: string, effect: Effect, paths: ProtectedPaths): PathHit | null {
+function findChange(word: Word, effect: Effect, call: StartedCall, paths: ProtectedPaths): PathHit | null {
   const { operands } = effect;
   const hit = paths.classify(word);
   if (!hit || (effect.copiesOneFile && word === operands[0])) return null;
-  if (hit.relation === "inside") return USED_BY_NAME.has(hit.kind) && !effect.changes ? null : hit;
+  if (hit.relation === "inside") return isAllowed(hit.kind, effect, call) ? null : hit;
   const isDestination = effect.moves && operands.length > 1 && word === operands.at(-1);
   if (effect.destroys && !isDestination) return hit;
-  return findPlacedFile(word, program, effect, paths);
+  return findPlacedFile(word, effect, paths);
 }
 
 /** `cp hooks.json ~/.codex/` and `tar -C ~/.codex`: the folder is named, the file is not. */
-function findPlacedFile(
-  folder: Word,
-  program: string,
-  effect: Effect,
-  paths: ProtectedPaths,
-): PathHit | null {
+function findPlacedFile(folder: Word, effect: Effect, paths: ProtectedPaths): PathHit | null {
   const target = withoutTrailingSlashes(folder.text.replace(/^(?:--?[\w-]+[=:])/, ""));
-  if (EXTRACTORS.has(program) && /(?:^|[\\/])\.(?:codex|claude|gemini)$/i.test(target)) return HOOK_CONFIG;
-  if (!effect.moves && !FILE_PLACERS.has(program)) return null;
+  const inFolder = (name: string, glob = false): PathHit | null =>
+    paths.classify({ ...folder, text: `${target}/${name}`, glob: folder.glob || glob });
+  // An archive or a repository may bring any of them
+  if (effect.fillsFolders && HOOK_FILES.some((name) => inFolder(name)?.relation === "inside")) {
+    return HOOK_CONFIG;
+  }
+  if (!effect.placesFiles) return null;
   for (const source of effect.operands) {
     if (source === folder) continue;
     const name = withoutTrailingSlashes(source.text).split(/[\\/]/).at(-1) ?? "";
     const isWholeFolder = name === "." || name === "*";
-    const text = `${target}/${isWholeFolder ? "" : name}`;
-    const hit = paths.classify({ ...folder, text, glob: folder.glob || (source.glob && name !== "*") });
+    const hit = isWholeFolder ? inFolder("") : inFolder(name, source.glob);
     if (hit) return hit;
   }
   return null;

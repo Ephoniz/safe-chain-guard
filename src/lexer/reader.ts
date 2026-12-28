@@ -12,7 +12,7 @@ export interface Shell {
   rules: Rule[];
   /** Last look at a complete word, before it is stored. */
   finishWord?: (word: Word, reader: Reader) => void;
-  /** Its name for the null device, besides `NULL_DEVICES`. */
+  /** Its own name for the null device, besides the ones in `NULL_DEVICES`. */
   nullDevice?: string;
 }
 
@@ -26,7 +26,10 @@ interface OpenRedirect {
 
 /** A bash heredoc whose body has not been reached yet. */
 export interface Heredoc {
+  /** The line that ends it, without the newline. */
   delimiter: string;
+  /** The newline after `<<E` is `\r\n`, so the line that ends it must have one too. */
+  windowsLines: boolean;
   /** `<<-`: tabs at the start of its lines do not count. */
   stripTabs: boolean;
   /** The shell runs the `$(...)` in the body. */
@@ -38,7 +41,7 @@ export interface Heredoc {
 /** Letters, digits and `_` are not special in any shell. Reading a run of them at once is only faster. */
 const LETTERS = /\w+/y;
 
-const NULL_DEVICES = ["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty", "$null"];
+const NULL_DEVICES = ["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"];
 
 /**
  * A position in the command line, and what has been read up to there. The rules of each shell decide
@@ -46,18 +49,27 @@ const NULL_DEVICES = ["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty", "$n
  */
 export class Reader {
   readonly source: string;
-  position = 0;
+  readonly shell: Shell;
+  position: number;
 
   readonly segments: Segment[] = [];
   readonly functions: string[] = [];
   readonly problems: string[] = [];
   /** Only bash has them. */
   heredocs: Heredoc[] = [];
+  /** Only for PowerShell: what every open `{` started with, `@{` or `{`. */
+  openBraces: string[] = [];
+  /** Only for bash: the `((` or `a=(` that is still open. */
+  openExpression: { kind: "arithmetic" | "array"; parensBefore: number } | null = null;
 
   /** The command that is being read. */
   segment = newSegment("");
   /** No word has started since the last operator. */
   atCommandStart = true;
+  /** How many `(` are waiting for their `)`. */
+  openParens = 0;
+  /** This reader looks for the end of a `$(...)` for another one, and does not need what is in it. */
+  readonly isInside: boolean;
   private segmentStart = 0;
 
   /** The word that is being read. It is there before its first character, so that a rule can mark it. */
@@ -67,11 +79,12 @@ export class Reader {
 
   /** The next word is the target of this redirection. */
   private openRedirect: OpenRedirect | null = null;
-  private readonly shell: Shell;
 
-  constructor(source: string, shell: Shell) {
+  constructor(source: string, shell: Shell, position = 0) {
     this.source = source;
     this.shell = shell;
+    this.position = position;
+    this.isInside = position > 0;
   }
 
   get atEnd(): boolean {
@@ -116,12 +129,6 @@ export class Reader {
     this.skipTo(this.position + length);
   }
 
-  /** The newline itself is still to be read. */
-  skipToLineEnd(): void {
-    const newline = this.source.indexOf("\n", this.position);
-    this.skipTo(newline < 0 ? this.source.length : newline);
-  }
-
   /** Everything up to `end` belongs to the current word and means `text`. */
   takeTo(end: number, text = this.source.slice(this.position, end)): void {
     if (!this.inWord) {
@@ -152,25 +159,28 @@ export class Reader {
   endWord(): void {
     if (!this.inWord) return;
     const { word } = this;
-    this.inWord = false;
-    this.word = newWord();
-    word.raw = this.source.slice(this.wordStart, this.position);
+    word.raw = this.rawWord;
+    this.dropWord();
     if (word.raw === "[" || word.raw === "[[") word.glob = false; // the test command
     this.shell.finishWord?.(word, this);
     if (this.openRedirect) this.closeRedirect(this.openRedirect, word);
     else this.segment.words.push(word);
   }
 
-  /** The current word was not an argument. Its `quoted` mark stays, and passes to the next word. */
+  /** The current word was not an argument. */
   dropWord(): void {
     this.inWord = false;
-    this.word = { ...newWord(), quoted: this.word.quoted };
+    this.word = newWord();
+  }
+
+  /** What is written of the current word so far. */
+  get rawWord(): string {
+    return this.inWord ? this.source.slice(this.wordStart, this.position) : "";
   }
 
   /** In `2>log`, `2` names a stream. In `a2>log` or `'2'>log` it is part of an argument. */
   endWordBeforeRedirect(streamName: RegExp): void {
-    const raw = this.source.slice(this.wordStart, this.position);
-    if (this.inWord && !this.word.quoted && streamName.test(raw)) this.dropWord();
+    if (!this.word.quoted && streamName.test(this.rawWord)) this.dropWord();
     else this.endWord();
   }
 
@@ -216,6 +226,8 @@ export class Reader {
 
   /** An operator of `length` characters: the end of a command and the start of the next one. */
   takeOperator(operator: string, length = operator.length): void {
+    if (operator === "(") this.openParens++;
+    if (operator === ")") this.openParens--;
     this.endSegment(operator);
     this.skip(length);
     this.startSegment();

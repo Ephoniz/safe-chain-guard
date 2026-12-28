@@ -4,8 +4,10 @@ import { defaultPathContext, type PathContext } from "../protected.ts";
 import { ALL_PACKAGE_MANAGERS, isHelpOrVersionOnly } from "../tools.ts";
 import type { CommandAnalysis } from "../types.ts";
 import type { CommandFacts } from "./command-facts.ts";
+import { couldBeManager } from "./computed-names.ts";
 import { Findings } from "./findings.ts";
-import { couldBeManager, findUnverifiedWrapper } from "./hidden-installs.ts";
+import { findFolderChange } from "./folder-changes.ts";
+import { findUnverifiedWrapper } from "./hidden-installs.ts";
 import { findNodeEntryPoint, runsInstallFromCode } from "./interpreters.ts";
 import { isComputed, isPythonBinary, mentionsPackageManager } from "./names.ts";
 import { addEntryPoint, readCorepack, readPackageManager, readPython } from "./package-managers.ts";
@@ -15,6 +17,7 @@ import {
   isUnprefixed,
   type ProgramCall,
   readCall,
+  readsPipe,
   type StartedCall,
   startsProgram,
 } from "./program-call.ts";
@@ -23,6 +26,9 @@ import { ProtectedPaths } from "./protected-paths.ts";
 import { findShell, type NestedShell, readShellScript } from "./shells.ts";
 import { findTampering } from "./tampering.ts";
 import { Variables } from "./variables.ts";
+import { TooMuchWork, WorkBudget } from "./work-budget.ts";
+import { findParentheses } from "./working-folders.ts";
+import { findWrappedScripts } from "./wrapped-scripts.ts";
 
 const MAX_NESTING_DEPTH = 3;
 /** Programs, options and arguments in one command line, heredoc text not counted. */
@@ -37,7 +43,7 @@ export interface AnalyzeContext extends Partial<PathContext> {
 
 /** Operators that run one program after the other, with nothing in between. */
 const PLAIN_OPERATORS: readonly string[] = ["", "&&", ";", "\n", "|"];
-const VERB_AFTER_CALL = /\)\S{0,40}\s+(?:install|i|add|ci|dlx|exec|x|update|sync)\b/i;
+const VERB_AFTER_CALL = /\)[^\s)]*\s+(?:install|i|add|ci|dlx|exec|x|update|sync)\b/i;
 const CODE_INSTALLS =
   "Inline interpreter one-liner (-e/-c) that runs a package manager cannot be safely wrapped.";
 
@@ -60,25 +66,35 @@ export class Analyzer {
       guardRootDir,
       nodeExecPath,
     });
+    const budget = new WorkBudget();
     this.command = command;
-    this.paths = new ProtectedPaths(pathContext);
     this.facts = {
       folders: { ...context, homeDir: pathContext.homeDir },
       mentionsManager: mentionsPackageManager(command),
-      variables: new Variables(),
+      variables: new Variables(budget),
+      budget,
     };
+    this.paths = new ProtectedPaths(pathContext, this.facts.variables, budget);
     this.maySplitManagerName = this.facts.mentionsManager || VERB_AFTER_CALL.test(command);
   }
 
   analyze(dialect: Dialect): CommandAnalysis {
-    const { evasions, invocations } = this.findings;
+    const { invocations } = this.findings;
     if (this.facts.mentionsManager && /\[scriptblock\]\s*::\s*create/i.test(this.command)) {
-      evasions.push("Dynamic PowerShell [scriptblock]::Create prevents Safe Chain inspection.");
+      this.findings.refuse("Dynamic PowerShell [scriptblock]::Create prevents Safe Chain inspection.");
     }
-    this.readScript(this.command, dialect, 0);
+    try {
+      this.readScript(this.command, dialect, 0);
+    } catch (error) {
+      // A RangeError means that the parts of the command are nested too deep for the lexer
+      if (!(error instanceof TooMuchWork || error instanceof RangeError)) throw error;
+      this.findings.refuse(
+        "Command is too complex and cannot be checked in time. Split it into smaller ones.",
+      );
+    }
     if (invocations.length > 0) this.checkVariables();
     if (this.findings.depthExceeded) {
-      evasions.push(
+      this.findings.refuse(
         `Command nesting exceeded maximum safe depth (${MAX_NESTING_DEPTH}); refusing to fail open.`,
       );
     }
@@ -95,20 +111,19 @@ export class Analyzer {
       );
     }
     if (changesPath) {
-      this.findings.evasions.push(
-        "Inline PATH override in a package manager command can defeat Safe Chain shims.",
-      );
+      this.findings.refuse("Inline PATH override in a package manager command can defeat Safe Chain shims.");
     }
   }
 
   /** The whole command, or a script inside it: `depth` says how many shells it is in. */
   private readScript(script: string, dialect: Dialect, depth: number): void {
-    const { evasions, invocations } = this.findings;
+    const { invocations } = this.findings;
     if (depth > MAX_NESTING_DEPTH) {
       this.findings.depthExceeded = true;
       this.findings.noteOtherProgram();
       return;
     }
+    this.facts.budget.spendOnReading(script);
     const lexed = lex(script, dialect);
     this.checkText(lexed);
     for (const { words, redirects } of lexed.segments) this.wordCount += 1 + words.length + redirects.length;
@@ -118,37 +133,49 @@ export class Analyzer {
       return;
     }
 
+    const parentheses = findParentheses(script, dialect, lexed.segments);
+    let previous: StartedCall | null = null;
     let afterBackground = false;
-    for (const segment of lexed.segments) {
+    for (const [index, segment] of lexed.segments.entries()) {
       const { precedingOperator } = segment;
+      this.paths.folders.startSegment(precedingOperator, parentheses?.[index]);
       if (precedingOperator === "&" || precedingOperator === "&>") afterBackground = true;
       if (!PLAIN_OPERATORS.includes(precedingOperator)) this.findings.noteNotPlain();
       const installsBefore = invocations.length;
-      this.readSegment(segment, dialect, depth);
+      const call = readCall(segment, dialect, this.facts.folders);
+      this.readSegment(call, previous, depth);
+      this.followFolder(call, parentheses !== null);
+      previous = startsProgram(call) ? call : null;
       if (depth === 0 && afterBackground && invocations.length > installsBefore) {
-        evasions.push(
+        this.findings.refuse(
           "An install after a background '&' may not see the Safe Chain PATH. Run installs one at a time.",
         );
       }
     }
   }
 
+  /** A script that runs in a shell of its own: its `cd` ends with it. */
+  private readNestedScript(script: string, dialect: Dialect, depth: number): void {
+    const leave = this.paths.folders.enterSubshell();
+    this.readScript(script, dialect, depth + 1);
+    leave();
+  }
+
   private checkText({ problems, functions }: LexResult): void {
-    const { evasions } = this.findings;
     if (problems.length > 0 || functions.length > 0) this.findings.noteNotPlain();
     if (problems.length > 0 && this.facts.mentionsManager) {
-      evasions.push(`Command text could not be read safely (${problems[0]}).`);
+      this.findings.refuse(`Command text could not be read safely (${problems[0]}).`);
     }
     if (functions.some((name) => ALL_PACKAGE_MANAGERS.has(name.toLowerCase()) || /^safe-chain/i.test(name))) {
-      evasions.push("Shell function redefinition for a package manager can shadow Safe Chain shims.");
+      this.findings.refuse("Shell function redefinition for a package manager can shadow Safe Chain shims.");
     }
   }
 
-  private readSegment(segment: Segment, dialect: Dialect, depth: number): void {
-    const call = readCall(segment, dialect, this.facts.folders);
+  private readSegment(call: ProgramCall, previous: StartedCall | null, depth: number): void {
+    const { segment } = call;
     this.facts.variables.note(call);
     this.noteSegment(call);
-    const tampering = findTampering(call, this.paths, this.facts.mentionsManager);
+    const tampering = findTampering(call, previous, this.paths, this.facts.mentionsManager);
     if (tampering) {
       this.findings.tampering.push(tampering);
       this.findings.noteOtherProgram();
@@ -156,12 +183,20 @@ export class Analyzer {
     }
     this.readSubstitutions(call, depth);
     if (segment.dynamicCall && this.maySplitManagerName) {
-      this.findings.evasions.push(
-        "The program name is computed ('& (...)') next to a package manager command.",
-      );
+      this.findings.refuse("The program name is computed ('& (...)') next to a package manager command.");
     }
     if (startsProgram(call)) this.readProgram(call, depth);
     else if (segment.words.length > 0 || segment.dynamicCall) this.findings.noteOtherProgram();
+  }
+
+  /** `cd x`: later relative paths are read from there. */
+  private followFolder(call: ProgramCall, subshellsAreKnown: boolean): void {
+    const change = findFolderChange(call);
+    if (change === "back") this.paths.folders.goBack();
+    if (change === null || change === "back") return;
+    const mayNotRun = call.via.has("other") || /^(?:\|\|?|\|?&|&>)$/.test(call.segment.precedingOperator);
+    const values = this.facts.variables.expand(change);
+    this.paths.folders.enter(values.length > 0 ? values : [change], subshellsAreKnown && !mayNotRun);
   }
 
   private noteSegment({ segment, env, via, program, argTexts }: ProgramCall): void {
@@ -189,39 +224,43 @@ export class Analyzer {
     this.findings.noteNotPlain();
     const installsBefore = this.findings.invocations.length;
     for (const script of segment.substitutions) {
-      this.readScript(script, dialect === "cmd" ? "bash" : dialect, depth + 1);
+      this.readNestedScript(script, dialect === "cmd" ? "bash" : dialect, depth);
     }
     if (this.findings.invocations.length > installsBefore) {
-      this.findings.evasions.push("Package install inside a command substitution cannot be safely wrapped.");
+      this.findings.refuse("Package install inside a command substitution cannot be safely wrapped.");
     }
   }
 
+  /** The first line that fits decides. Each one is only right after the ones above it. */
   private readProgram(call: StartedCall, depth: number): void {
     const { name, program, args, argTexts } = call;
     const shell = findShell(name, args);
-    const entryPoint = INTERPRETERS.has(name) ? findNodeEntryPoint(argTexts) : null;
+    const entryPoint = INTERPRETERS.has(name) ? findNodeEntryPoint(argTexts, this.facts.budget) : null;
 
+    // Is it a program, and do we know its name? If not, `name` means nothing
     if (isPrintedValue(call)) this.findings.noteOtherProgram();
     else if (isComputed(program)) this.readComputedName(call);
-    else if (isDisguisedManager(call))
+    else if (isDisguisedManager(call)) {
       this.findings.refuse(`Obfuscated package manager token ('${program.raw}') detected.`);
+    }
+    // Does it run text that we can read? Code comes before `readPython`, which only looks for `-m`
     else if (runsInstallFromCode(call)) this.findings.refuse(CODE_INSTALLS);
     else if (EVALUATORS.has(name)) this.readEvaluator(call, depth);
     else if (shell) this.readShell(call, shell, depth);
+    // Is it a package manager, by its name or by its file?
     else if (isPythonBinary(name)) readPython(call, this.facts, this.findings);
     else if (entryPoint) addEntryPoint(call, entryPoint.tool, entryPoint.reason, this.findings);
     else if (name === "corepack") readCorepack(call, this.findings);
     else if (ALL_PACKAGE_MANAGERS.has(name)) readPackageManager(call, this.facts, this.findings);
-    else this.readOtherProgram(call);
+    // Everything else, which may still have an install in its arguments
+    else this.readOtherProgram(call, depth);
   }
 
   /** `$p install x`, `n?m install x` */
   private readComputedName({ program, argTexts }: StartedCall): void {
     this.findings.noteOtherProgram();
     if (couldBeManager(program, argTexts, this.facts)) {
-      this.findings.evasions.push(
-        `The program name '${program.raw}' cannot be verified next to a package install.`,
-      );
+      this.findings.refuse(`The program name '${program.raw}' cannot be verified next to a package install.`);
     }
   }
 
@@ -234,45 +273,50 @@ export class Analyzer {
     if (script) {
       this.readScript(script, dialect, depth + 1);
     } else if (readsPipe(segment) && this.facts.mentionsManager) {
-      this.findings.evasions.push("Piping command text into a shell interpreter.");
+      this.findings.refuse("Piping command text into a shell interpreter.");
     }
   }
 
   private readShell({ segment, program }: StartedCall, shell: NestedShell, depth: number): void {
-    const { evasions } = this.findings;
     const { mentionsManager } = this.facts;
     this.findings.noteOtherProgram();
     const script = readShellScript(shell);
     if (script.encoded) {
-      evasions.push("Encoded PowerShell command (-EncodedCommand) prevents Safe Chain inspection.");
+      this.findings.refuse("Encoded PowerShell command (-EncodedCommand) prevents Safe Chain inspection.");
       return;
     }
     if (script.staysOpen) this.findings.opensInteractiveShell = true;
     if (script.text !== null) {
-      this.readScript(script.text, shell.dialect, depth + 1);
+      this.readNestedScript(script.text, shell.dialect, depth);
       if (script.parameters.some(mentionsPackageManager)) {
-        evasions.push(`Package manager passed as a parameter to '${program.text} -c' cannot be verified.`);
+        this.findings.refuse(
+          `Package manager passed as a parameter to '${program.text} -c' cannot be verified.`,
+        );
       }
       return;
     }
-    for (const input of segment.stdin) this.readScript(input, shell.dialect, depth + 1);
+    for (const input of segment.stdin) this.readNestedScript(input, shell.dialect, depth);
     const readsUnknownPipe = readsPipe(segment) && segment.stdin.length === 0;
     if (readsUnknownPipe && !script.inFile && mentionsManager) {
-      evasions.push("Piping command text containing a package manager directly into a shell interpreter.");
+      this.findings.refuse(
+        "Piping command text containing a package manager directly into a shell interpreter.",
+      );
     }
     if (shell.args.some((arg) => arg.dynamic) && mentionsManager) {
-      evasions.push(`Script passed to '${program.text}' cannot be read next to a package manager command.`);
+      this.findings.refuse(
+        `Script passed to '${program.text}' cannot be read next to a package manager command.`,
+      );
     }
     if (!script.inFile && !hasInput(segment) && !isHelpOrVersionOnly(shell.args.map((arg) => arg.text))) {
       this.findings.opensInteractiveShell = true;
     }
   }
 
-  private readOtherProgram(call: StartedCall): void {
-    const { name, segment } = call;
+  private readOtherProgram(call: StartedCall, depth: number): void {
+    const { name, args, segment } = call;
     if (isUnprefixed(call)) {
       if (NAVIGATION.has(name) && segment.substitutions.length === 0) {
-        this.changeFolder(call);
+        if (args.length !== 1 || args.some(isComputed)) this.findings.noteNotPlain();
         return;
       }
       if (OUTPUT_FILTERS.has(name) && segment.precedingOperator === "|" && !writesFile(segment)) {
@@ -282,14 +326,19 @@ export class Analyzer {
     }
     this.findings.noteOtherProgram();
     const evasion = findUnverifiedWrapper(call, this.facts);
-    if (evasion) this.findings.evasions.push(evasion);
-  }
-
-  /** `cd app`: later relative paths are read from there. */
-  private changeFolder({ args }: StartedCall): void {
-    const folder = args.find((arg) => !/^-(?:Path|LiteralPath)$/i.test(arg.text));
-    if (args.length !== 1 || (folder && isComputed(folder))) this.findings.noteNotPlain();
-    if (folder && !isComputed(folder) && folder.text !== "-") this.paths.enterFolder(folder.text);
+    if (evasion) {
+      this.findings.refuse(evasion);
+      return;
+    }
+    const installsBefore = this.findings.invocations.length;
+    for (const script of findWrappedScripts(call)) {
+      this.readNestedScript(script.text, script.dialect, depth);
+    }
+    if (this.findings.invocations.length > installsBefore) {
+      this.findings.refuse(
+        `Unmodeled wrapper '${call.program.text}' around an install cannot be safely verified or rewritten.`,
+      );
+    }
   }
 
   /** `npm i x | tail -5`: harmless, unless the filter is told to read something else. */
@@ -302,9 +351,6 @@ export class Analyzer {
 }
 
 const writesFile = ({ redirects }: Segment): boolean => redirects.some((redirect) => redirect.writesFile);
-
-const readsPipe = ({ precedingOperator }: Segment): boolean =>
-  precedingOperator === "|" || precedingOperator === "|&";
 
 /** Something else than the user's keyboard feeds the program. */
 const hasInput = (segment: Segment): boolean =>

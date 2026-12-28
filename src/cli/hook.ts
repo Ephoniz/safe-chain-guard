@@ -1,14 +1,18 @@
 import os from "node:os";
 import { formatDenyOutput, formatHookOutput, inferShellFlavor, parseHookInput } from "../harnesses.ts";
 import { detectSafeChainInstall, evaluateCommand, evaluateFileWrite } from "../policy.ts";
+import { ALL_PACKAGE_MANAGERS } from "../tools.ts";
 import type { HarnessKind, ParsedHookInput, PolicyDecision } from "../types.ts";
 import { parseHarness, parseMode, parseShell } from "./arguments.ts";
 
 /** What the agent reads. Null when the guard has nothing to say about the tool call. */
 type HookOutput = Record<string, unknown> | null;
 
-const PACKAGE_MANAGER_NAME =
-  /\b(npm|npx|pnpm|pnpx|yarn|bun|bunx|pip\d*|pipx|uv|uvx|poetry|pdm|rush|rushx|safe-chain)\b/i;
+/** Also with a version at the end: `pip312`. */
+const PACKAGE_MANAGER_NAME = new RegExp(
+  `\\b(?:${[...ALL_PACKAGE_MANAGERS, "safe-chain"].join("|")})\\d*\\b`,
+  "i",
+);
 
 function readStdin(): Promise<string> {
   return new Promise((resolve) => {
@@ -67,7 +71,8 @@ function answerToolCall(input: ParsedHookInput, args: string[], guardRootDir: st
   return isBatch ? answerBatch(input, evaluate) : formatHookOutput(input, evaluate(firstCommand), mode);
 }
 
-function answerPayload(rawPayload: string, args: string[], guardRootDir: string): HookOutput {
+/** The answer to a tool call, given as the JSON text that the agent sends. */
+export function answerPayload(rawPayload: string, args: string[], guardRootDir: string): HookOutput {
   const harness = parseHarness(args);
   let payload: unknown;
   try {

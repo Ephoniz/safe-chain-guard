@@ -61,6 +61,39 @@ export function subcommandIndex(tool: string, args: string[]): number {
   return firstCandidate(tool, args)?.index ?? -1;
 }
 
+/** Commands that take the name of a program: `npx foo`, `uv tool run foo`. */
+const LAUNCHERS = new Set([
+  ...["npx", "pnpx", "bunx", "uvx", "rushx", "pipx run", "uv run", "uv tool run"],
+  ...["pnpm dlx", "pnpm exec", "pnpm create", "yarn dlx", "yarn create", "bun x", "bun create"],
+]);
+
+const READS_OPTIONS_LIKE: ReadonlyMap<string, string> = new Map([
+  ["npx", "npm"],
+  ["pnpx", "pnpm"],
+  ["bunx", "bun"],
+  ["uvx", "uv"],
+]);
+
+/**
+ * The arguments that the tool reads itself. In `uv run pytest -f` that is `run`: the rest is for the
+ * program. When an unknown option makes it unclear where the program is, more arguments count.
+ */
+export function ownArguments(tool: string, args: string[]): string[] {
+  const optionsOf = READS_OPTIONS_LIKE.get(tool) ?? tool;
+  let command = tool;
+  let rest = args;
+  while (command.split(" ").length <= 3) {
+    const next = [...commandCandidates(optionsOf, rest)].find((candidate) => candidate.certain);
+    if (!next) break;
+    const before = args.length - rest.length + next.index;
+    if (LAUNCHERS.has(command)) return args.slice(0, before);
+    command += ` ${next.word}`;
+    rest = args.slice(before + 1);
+  }
+  const end = args.indexOf("--");
+  return end === -1 ? args : args.slice(0, end);
+}
+
 /** Tools where `init vite` downloads `create-vite`. Without a name, `init` only writes a file. */
 const INIT_FETCHES_TEMPLATE = set("npm pnpm yarn bun");
 

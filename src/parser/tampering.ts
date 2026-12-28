@@ -3,25 +3,28 @@ import type { Word } from "../lexer.ts";
 import { PROTECTED_LABEL } from "../protected.ts";
 import { ALL_PACKAGE_MANAGERS, changesRegistryConfig } from "../tools.ts";
 import { quote } from "./findings.ts";
-import type { ProgramCall } from "./program-call.ts";
-import { INERT, READERS, set } from "./programs.ts";
-import { changesProtectedFile } from "./protected-files.ts";
+import { type ProgramCall, type StartedCall, startsProgram } from "./program-call.ts";
+import { MAY_NAME_PROTECTED, NOT_SEARCHED, set } from "./programs.ts";
+import { changesFileOfNeighbour, changesProtectedFile } from "./protected-files.ts";
 import type { ProtectedPaths } from "./protected-paths.ts";
 
 /** What the call tampers with, as a message, or null. The first check that finds something decides. */
 export function findTampering(
   call: ProgramCall,
+  previous: StartedCall | null,
   paths: ProtectedPaths,
   commandMentionsManager: boolean,
 ): string | null {
   return (
     overwritesProtectedFile(call, paths) ??
-    switchesProtectionOff(call, paths) ??
+    removesSafeChain(call) ??
+    changesGuardSetup(call, paths) ??
     replacesProtection(call) ??
     changesRegistry(call) ??
     removesShellWrapper(call) ??
     changesWrapperDrive(call, commandMentionsManager) ??
-    changesProtectedFile(call, paths)
+    (startsProgram(call) ? changesProtectedFile(call, paths) : null) ??
+    (startsProgram(call) && previous ? changesFileOfNeighbour(previous, call, paths) : null)
   );
 }
 
@@ -39,30 +42,33 @@ function overwritesProtectedFile({ segment }: ProgramCall, paths: ProtectedPaths
   return null;
 }
 
-/** Programs of the `INERT` list that do change files. */
+/** Programs whose words are only text, except these, which write files. */
 const WRITERS = set("set-content add-content touch mkdir");
-const SAFE_CHAIN = /(?:^|[\\/])safe-chain(?:\.exe|\.cmd)?$/;
 
-/** `safe-chain teardown`, `npx safe-chain-guard uninstall`, `node <guard>/dist/cli.js install` */
-function switchesProtectionOff({ segment, name }: ProgramCall, paths: ProtectedPaths): string | null {
-  if (INERT.has(name) && !WRITERS.has(name)) return null;
-  const command = quote(segment.raw);
-  const words = lowerCased(segment.words.map((word) => word.text));
-  const lastRemoval = words.findLastIndex((word) => /^(?:uninstall|remove|teardown)$/.test(word));
-  const lastDryRun = words.lastIndexOf("--dry-run");
-  let action = ""; // the next word that is not an option
-  for (const [at, word] of [...segment.words.entries()].reverse()) {
-    const text = word.text.toLowerCase();
-    if (lastRemoval > at && SAFE_CHAIN.test(text)) {
-      return `Attempted to disable Aikido Safe Chain via ${command}.`;
-    }
-    const changesSetup = action === "uninstall" || (action === "install" && lastDryRun < at);
-    if (changesSetup && isGuardProgram(word, paths)) {
-      return `Attempted to change safe-chain-guard's own setup via ${command}. Ask the user to run it.`;
-    }
-    if (!text.startsWith("-")) action = text;
-  }
-  return null;
+function wordsOfProgram({ segment, name }: ProgramCall): Word[] {
+  return NOT_SEARCHED.has(name) && !WRITERS.has(name) ? [] : segment.words;
+}
+
+/** `safe-chain teardown`, `npx safe-chain uninstall` */
+function removesSafeChain(call: ProgramCall): string | null {
+  const words = lowerCased(wordsOfProgram(call).map((word) => word.text));
+  const at = words.findIndex((word) => /(?:^|[\\/])safe-chain(?:\.exe|\.cmd)?$/.test(word));
+  const removes = words.slice(at + 1).some((word) => /^(?:uninstall|remove|teardown)$/.test(word));
+  return at >= 0 && removes ? `Attempted to disable Aikido Safe Chain via ${quote(call.segment.raw)}.` : null;
+}
+
+/** `npx safe-chain-guard uninstall`, `node <guard>/dist/cli.js install`, but not with `--dry-run` */
+function changesGuardSetup(call: ProgramCall, paths: ProtectedPaths): string | null {
+  const words = wordsOfProgram(call);
+  const texts = lowerCased(words.map((word) => word.text));
+  const changes = words.some((word, at) => {
+    if (!isGuardProgram(word, paths)) return false;
+    const action = texts.slice(at + 1).find((text) => !text.startsWith("-"));
+    return action === "uninstall" || (action === "install" && !texts.includes("--dry-run", at));
+  });
+  if (!changes) return null;
+  const command = quote(call.segment.raw);
+  return `Attempted to change safe-chain-guard's own setup via ${command}. Ask the user to run it.`;
 }
 
 function isGuardProgram(word: Word, paths: ProtectedPaths): boolean {
@@ -103,7 +109,7 @@ function changesWrapperDrive(
   { segment, name, argTexts }: ProgramCall,
   commandMentionsManager: boolean,
 ): string | null {
-  if (READERS.has(name)) return null;
+  if (MAY_NAME_PROTECTED.has(name)) return null;
   const changes = lowerCased(argTexts).some((arg) => {
     const [, drive, item] = /^(function|alias):\\?([\w.*?-]+)/.exec(arg) ?? [];
     if (item === undefined) return false;

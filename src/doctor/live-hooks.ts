@@ -1,11 +1,9 @@
 /** Do the installed hooks really deny? Starts each one like its agent does, with commands it must deny. */
 import { AGENTS } from "../installer/agents.ts";
 import type { DoctorCheckResult, HarnessKind } from "../types.ts";
-import { installedHookCommand } from "./hook-settings.ts";
+import type { AgentHooks } from "./hook-settings.ts";
 import type { ProgramResult, StartProgram } from "./machine.ts";
 import { launchHook } from "./machine.ts";
-
-const HARNESSES: HarnessKind[] = ["antigravity", "claude", "codex"];
 
 type RunHook = (payload: object) => ProgramResult;
 
@@ -46,39 +44,50 @@ function deniesCodexPatch(runHook: RunHook): boolean {
   return status === 0 && stdout.includes('"deny"');
 }
 
-/** Names of the agents whose hook denies, and of those whose hook does not. */
-interface HookResults {
-  working: string[];
-  broken: string[];
-}
-
-/** Run every installed hook with commands that it must deny. */
-export function tryInstalledHooks(
-  homeDir: string,
+/** Starts every hook command of one agent. An old one that no longer starts must not hide behind a new one. */
+function allHooksDeny(
+  { harness, hooks }: AgentHooks,
   platform: NodeJS.Platform,
   startProgram: StartProgram,
-): HookResults {
-  const working: string[] = [];
-  const broken: string[] = [];
-  for (const harness of HARNESSES) {
-    const commandLine = installedHookCommand(harness, homeDir);
-    if (!commandLine) continue;
+): boolean {
+  const commandLines = [...new Set(hooks.map(({ command }) => command))];
+  return commandLines.every((commandLine) => {
     const runHook: RunHook = (payload) =>
       launchHook(harness, commandLine, JSON.stringify(payload), platform, startProgram);
-    const works = deniesDirectNpm(harness, runHook) && (harness !== "codex" || deniesCodexPatch(runHook));
-    (works ? working : broken).push(AGENTS[harness].label);
-  }
-  return { working, broken };
+    return deniesDirectNpm(harness, runHook) && (harness !== "codex" || deniesCodexPatch(runHook));
+  });
 }
 
-export function checkInstalledHooks({ working, broken }: HookResults): DoctorCheckResult {
+/** What can still keep a working hook from running. Doctor cannot check it, so a PASS has to say it. */
+const NOT_CHECKED: Partial<Record<HarnessKind, string>> = {
+  claude:
+    "Claude Code: only ~/.claude/settings.json was checked. " +
+    'The settings of a project or of your organisation can still turn hooks off ("disableAllHooks").',
+  codex:
+    "Codex also needs your approval, which doctor cannot check: " +
+    "approve both hooks with '/hooks' after every install.",
+};
+
+const labels = (agents: AgentHooks[]): string =>
+  agents.map(({ harness }) => AGENTS[harness].label).join(", ");
+
+/** Null when nothing could be started because the settings already failed another check. */
+export function checkLiveHooks(
+  agents: AgentHooks[],
+  platform: NodeJS.Platform,
+  startProgram: StartProgram,
+): DoctorCheckResult | null {
   const name = "Installed harness hooks (live probe)";
+  const tried = agents.filter(({ hooks, problem }) => hooks.length > 0 && !problem);
+  const working = tried.filter((agent) => allHooksDeny(agent, platform, startProgram));
+  const broken = tried.filter((agent) => !working.includes(agent));
+
   if (broken.length > 0) {
     return {
       name,
       status: "fail",
-      summary: `Hook failed live bypass probe for: ${broken.join(", ")}`,
-      detail: working.length > 0 ? `Working: ${working.join(", ")}` : undefined,
+      summary: `Hook failed live bypass probe for: ${labels(broken)}`,
+      detail: working.length > 0 ? `Working: ${labels(working)}` : undefined,
       remediation:
         "Re-run 'safe-chain-guard install --all' " +
         "so hook commands point to a valid Node & dist/cli.js path.",
@@ -88,13 +97,11 @@ export function checkInstalledHooks({ working, broken }: HookResults): DoctorChe
     return {
       name,
       status: "pass",
-      summary: `Verified live deny response for: ${working.join(", ")}`,
-      detail: working.includes("Codex CLI")
-        ? "Codex also needs your approval, which doctor cannot check: " +
-          "approve both hooks with '/hooks' after every install."
-        : undefined,
+      summary: `Verified live deny response for: ${labels(working)}`,
+      detail: working.flatMap(({ harness }) => NOT_CHECKED[harness] ?? []).join(" ") || undefined,
     };
   }
+  if (agents.some(({ problem }) => problem)) return null;
   return {
     name,
     status: "warn",

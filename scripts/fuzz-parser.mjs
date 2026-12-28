@@ -6,16 +6,18 @@
 //   auto ok   the line may only run the install: no other program, no file written
 //
 // Usage: npm run build && npm run fuzz -- [seed] [iterations]
+// For each shell, `iterations` lines of random phrases and twice as many traps (see fuzz-lines.mjs).
 // PowerShell is included when `pwsh` is on PATH (or named in PWSH).
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { evaluateCommand } from "../dist/policy.js";
+import { lineMakers } from "./fuzz-lines.mjs";
 import { seeded } from "./random.mjs";
 
 const seed = Number(process.argv[2] ?? Date.now() % 1_000_000);
-const iterations = Number(process.argv[3] ?? 2000);
+const iterations = Number(process.argv[3] ?? 1000);
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "scg-fuzz-"));
 const at = (...parts) => path.join(dir, ...parts);
 const log = at("ran");
@@ -27,142 +29,6 @@ const fake = (file, label) =>
 fake("real/npm", "PLAIN");
 fake("s/shims/npm", "SHIM");
 fake("real/evil", "EVIL");
-
-const COMMON = [
-  "npm",
-  "install",
-  "npm install x",
-  "npm i x",
-  "x",
-  "echo",
-  "evil",
-  "-D",
-  "-",
-  "1",
-  "'",
-  '"',
-  "\\",
-  "`",
-  "$",
-  "#",
-  " # ",
-  "(",
-  ")",
-  "{",
-  "}",
-  " ",
-  " ",
-  " ",
-  " ",
-  " ",
-  "\n",
-  ";",
-  "&",
-  "&&",
-  "|",
-  ">",
-  ">>",
-  "2>",
-  "2>&1",
-  "log",
-  "'a b'",
-  '"a b"',
-  "it's",
-  "$(",
-  "${",
-  "@",
-  "=",
-  ",",
-  "*",
-  "a=",
-  "~",
-];
-const BASH = [
-  ...COMMON,
-  "\\\n",
-  "\\'",
-  '\\"',
-  "$'",
-  "$'\\''",
-  "<<E\n",
-  "\nE\n",
-  "<<'E'\n",
-  "<<-E\n\t",
-  "<<<",
-  "&>",
-  ">&2",
-  ">|",
-  "<",
-  "<(",
-  "/dev/null",
-  "||",
-  "!",
-  "eval ",
-  "sh -c ",
-  "env ",
-  "command ",
-  "time ",
-  "if ",
-  "then ",
-  "fi",
-  "f()",
-  "$((",
-  "))",
-  "${a:-",
-  "((",
-  "[[",
-  "]]",
-  "n''pm",
-  "{npm,i,x}",
-  "true",
-  "exec ",
-  "case x in x) ",
-  ";;",
-  "esac",
-];
-const POWERSHELL = [
-  ...COMMON,
-  "`\n",
-  "`'",
-  '`"',
-  "<#",
-  "#>",
-  "@'\n",
-  "\n'@",
-  '@"\n',
-  '\n"@',
-  "& ",
-  ". ",
-  "iex ",
-  "$x = ",
-  "$x",
-  "\u201c",
-  "\u201d",
-  "\u2018",
-  "\u2019",
-  "\u00a0",
-  "''",
-  '""',
-  "if (1) {",
-  "try {",
-  "} catch {}",
-  "--%",
-  "$null",
-  "*>",
-  "Write-Output ",
-  "return ",
-  "[",
-  "]",
-  "n`pm",
-  "('n'+'pm')",
-];
-
-const { random, pick } = seeded(seed);
-const generate = (pieces) => {
-  let line = random() < 0.3 ? "npm install x" : "";
-  for (let n = 2 + Math.floor(random() * 9); n > 0; n--) line += pick(pieces) + (random() < 0.3 ? " " : "");
-  return /n.*p.*m/s.test(line) ? line : `${line}npm install x`;
-};
 
 const info = {
   hasBinary: true,
@@ -181,6 +47,19 @@ const decide = (command, shell) =>
     homeDir: at("home"),
     cwd: at("work"),
   });
+
+const random = seeded(seed);
+/** Random lines and what the guard decides about each, without the ones it refuses. */
+function* decidedLines(shell) {
+  const dialect = shell === "pwsh" ? "powershell" : "bash";
+  const passes = (line) => decide(line, dialect).action === "allow";
+  const { phrase, trap } = lineMakers(shell, random, passes);
+  for (let i = 0; i < iterations * 3; i++) {
+    const command = i % 3 === 0 ? phrase() : trap();
+    const decision = command && decide(command, dialect);
+    if (decision && decision.action !== "deny") yield { command, decision };
+  }
+}
 
 const env = {
   PATH: `${at("real")}:/usr/bin:/bin`,
@@ -219,10 +98,7 @@ function judge(shell, command, decision, { ran, files }, again) {
 }
 
 for (const shell of ["bash", "dash"].filter((sh) => spawnSync(sh, ["-c", "true"]).status === 0)) {
-  for (let i = 0; i < iterations; i++) {
-    const command = generate(BASH);
-    const decision = decide(command, "bash");
-    if (decision.action === "deny") continue;
+  for (const { command, decision } of decidedLines(shell)) {
     clean();
     spawnSync(shell, ["-c", `${decision.rewrittenCommand ?? command}\nwait`], {
       cwd: at("work"),
@@ -236,12 +112,7 @@ for (const shell of ["bash", "dash"].filter((sh) => spawnSync(sh, ["-c", "true"]
 
 const pwsh = process.env.PWSH ?? "pwsh";
 if (spawnSync(pwsh, ["-NoProfile", "-Command", "1"], { env }).status === 0) {
-  const batch = [];
-  for (let i = 0; i < iterations; i++) {
-    const command = generate(POWERSHELL);
-    const decision = decide(command, "powershell");
-    if (decision.action !== "deny") batch.push({ command, decision });
-  }
+  const batch = [...decidedLines("pwsh")];
   fs.writeFileSync(
     at("batch.json"),
     JSON.stringify(batch.map((b) => b.decision.rewrittenCommand ?? b.command)),
@@ -258,12 +129,15 @@ foreach ($line in (Get-Content -Raw '${at("batch.json")}' | ConvertFrom-Json)) {
   $n++
 }`,
   );
+  // Without "ignore", Node stops the shell when it has printed more than 1 MB
   spawnSync(pwsh, ["-NoProfile", "-File", at("run.ps1")], {
     cwd: at("work"),
-    input: "",
+    stdio: "ignore",
     env,
     timeout: 600_000,
   });
+  const unknown = batch.filter((_line, n) => !fs.existsSync(at(`out-${n}.json`))).length;
+  if (unknown > 0) failures.add(`${unknown} of ${batch.length} PowerShell lines have no result`);
   batch.forEach(({ command, decision }, n) => {
     if (fs.existsSync(at(`out-${n}.json`)))
       judge("pwsh", command, decision, JSON.parse(fs.readFileSync(at(`out-${n}.json`), "utf8")), () => {

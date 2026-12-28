@@ -34,7 +34,7 @@ export interface ParsedSegment {
 }
 
 /** A package manager call that fetches packages. */
-export interface PackageInvocation {
+export type PackageInvocation = {
   /** The package manager that ends up doing the work: `npm`, `pip`, `uv`. */
   tool: string;
   /** The program that is looked up on PATH, which can be another one: `python`, `py`, `corepack`. */
@@ -45,12 +45,11 @@ export interface PackageInvocation {
   subcommand: string;
   /** The text of the whole segment. */
   segment: string;
+} & (
+  | { isExplicitBypass: false; bypassKind?: undefined; bypassReason?: undefined }
   /** Written so that the shims cannot catch it: `/usr/bin/npm`, `\npm`, `command npm`. */
-  isExplicitBypass: boolean;
-  bypassKind?: BypassKind;
-  /** The explanation for the agent. */
-  bypassReason?: string;
-}
+  | { isExplicitBypass: true; bypassKind: BypassKind; bypassReason: string }
+);
 
 /** What the parser found in a command. */
 export interface CommandAnalysis {
@@ -116,16 +115,14 @@ export interface PolicyOptions {
   envPath?: string;
 }
 
-export type PolicyAction = "allow" | "rewrite" | "deny";
+export type PolicyDecision = { analysis?: CommandAnalysis } & (
+  | { action: "allow"; reason?: undefined; rewrittenCommand?: undefined }
+  /** `reason` is the explanation for the agent and the user. */
+  | { action: "deny"; reason: string; rewrittenCommand?: undefined }
+  | { action: "rewrite"; reason: string; rewrittenCommand: string }
+);
 
-export interface PolicyDecision {
-  action: PolicyAction;
-  /** The explanation for the agent and the user. */
-  reason?: string;
-  /** Only for `rewrite`: the command to run instead. */
-  rewrittenCommand?: string;
-  analysis?: CommandAnalysis;
-}
+export type PolicyAction = PolicyDecision["action"];
 
 /** One tool call of an agent, in the same form for the three agents. */
 export interface ParsedHookInput {

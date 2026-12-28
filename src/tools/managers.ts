@@ -1,6 +1,12 @@
 /**
- * What is known about each package manager. A new command or option usually needs one word here, and
- * no code.
+ * What is known about each package manager.
+ *
+ * A new command or option of a known manager is one word in its lists. A new manager needs:
+ * - a record here, in `MANAGERS`, or in `DIRECT_EXEC_TOOLS` when it only runs packages;
+ * - its name in `MANAGER_NAMES` of `parser/names.ts`;
+ * - the options and variables that redirect it, in `redirecting-options.ts` and `redirecting-settings.ts`;
+ * - its registry settings file in `protected/names.ts`.
+ * Safe Chain has to support it too: without a shim every install with it is denied.
  */
 
 /** A list of names, separated by spaces or line breaks. */
@@ -19,7 +25,7 @@ export interface PackageManager {
   harmless?: ReadonlySet<string>;
   /** Options that take the next word as their value. */
   valueOptions: ReadonlySet<string>;
-  /** Options without a value. All `--no-...` options are, so they are not listed. */
+  /** Options without a value. A `--no-...` option has none, unless `valueOptions` says so. */
   switches: ReadonlySet<string>;
   /** Installs that Safe Chain checks in full. */
   plainInstalls?: ReadonlySet<string>;
@@ -115,7 +121,8 @@ const UV: PackageManager = {
   harmless: set(`python cache self version tree export publish init remove help format auth
     generate-shell-completion`),
   valueOptions: set(`--directory --project --config-file --cache-dir --color --python-preference
-    --allow-insecure-host`),
+    --allow-insecure-host --no-binary-package --no-build-package --no-build-isolation-package
+    --no-editable-package --no-extra --no-group --no-install-package --no-sources-package`),
   switches: set("-q --quiet -v --verbose -n --offline --native-tls --managed-python"),
   plainInstalls: set("add sync lock pip"),
 };
@@ -151,7 +158,7 @@ export const MANAGERS: ReadonlyMap<string, PackageManager> = new Map([
   ["pdm", PDM],
 ]);
 
-/** Programs that fetch a package and run it: every argument is for that package. */
+/** Programs that fetch a package and run it. */
 export const DIRECT_EXEC_TOOLS = set("npx pnpx bunx uvx pipx rushx");
 
 export const ALL_PACKAGE_MANAGERS: ReadonlySet<string> = new Set([...DIRECT_EXEC_TOOLS, ...MANAGERS.keys()]);

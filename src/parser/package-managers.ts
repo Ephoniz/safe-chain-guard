@@ -13,8 +13,8 @@ import type { Findings } from "./findings.ts";
 import { findInstallBehindManager } from "./hidden-installs.ts";
 import { findPythonTarget, isManagerScript } from "./interpreters.ts";
 import { describeEntryPoint, describeInstall, type Install } from "./invocations.ts";
-import { extractRawBinaryName, hasPath, isComputed, normalizeExecutableName } from "./names.ts";
-import { isAliasEscape, type StartedCall } from "./program-call.ts";
+import { baseName, hasPath, isComputed, normalizeExecutableName } from "./names.ts";
+import { isAliasEscape, readsPipe, type StartedCall } from "./program-call.ts";
 import { set } from "./programs.ts";
 
 /** `npm install x` */
@@ -32,7 +32,7 @@ export function readPackageManager(call: StartedCall, facts: CommandFacts, findi
       tool,
       subcommand,
       args: argTexts,
-      actualBinary: via.has("corepack") ? "corepack" : extractRawBinaryName(program.text),
+      actualBinary: via.has("corepack") ? "corepack" : baseName(program.text),
       label: program.text,
       isEscaped: isAliasEscape(call),
       isPlain: program.raw === tool && !args.some(isComputed),
@@ -44,7 +44,7 @@ export function readPackageManager(call: StartedCall, facts: CommandFacts, findi
   if (isHelpOrVersionOnly(argTexts) && !hasPath(program.text)) findings.noteNotPlain();
   else findings.noteOtherProgram();
   const evasion = findInstallBehindManager(call, subcommandAt, facts);
-  if (evasion) findings.evasions.push(evasion);
+  if (evasion) findings.refuse(evasion);
 }
 
 /** `python -m pip install x`, and Python itself */
@@ -56,7 +56,7 @@ export function readPython(call: StartedCall, facts: CommandFacts, findings: Fin
     addEntryPoint(call, normalizeExecutableName(target.script), reason, findings);
     return;
   }
-  if (argTexts.length === 0 && segment.stdin.length === 0 && !segment.precedingOperator.startsWith("|")) {
+  if (argTexts.length === 0 && segment.stdin.length === 0 && !readsPipe(segment)) {
     findings.opensInteractiveShell = true;
   }
   if (target && "module" in target) readPythonModule(call, target.module, target.args, facts, findings);
@@ -87,7 +87,7 @@ function readPythonModule(
     tool,
     subcommand,
     args,
-    actualBinary: extractRawBinaryName(program.text),
+    actualBinary: baseName(program.text),
     label: `${program.text} -m ${tool}`,
     isEscaped: program.raw.startsWith("\\"),
     isPlain: /^python3?$/.test(program.raw) && argTexts[0] === "-m" && isReadable,
@@ -113,14 +113,14 @@ export function readCorepack({ program, segment, argTexts }: StartedCall, findin
 }
 
 function addInstall(call: StartedCall, install: Install, facts: CommandFacts, findings: Findings): void {
-  const { tampering, evasions, warnings, invocations } = findings;
+  const { tampering, warnings, invocations } = findings;
   const { raw, substitutions } = call.segment;
   const flag = findUnsafeInstallFlag(install.tool, install.args);
   if (flag) tampering.push(`Inline registry override flag '${flag}' in '${raw}' is not permitted.`);
   if (call.via.has("sudo")) {
-    evasions.push(`'sudo' resets PATH via secure_path and defeats Safe Chain shims for '${raw}'.`);
+    findings.refuse(`'sudo' resets PATH via secure_path and defeats Safe Chain shims for '${raw}'.`);
   }
-  if (substitutions.length > 0) evasions.push("Command substitution alongside a package manager command.");
+  if (substitutions.length > 0) findings.refuse("Command substitution alongside a package manager command.");
   const source = findNonRegistrySource(install.args);
   if (source) {
     warnings.push(

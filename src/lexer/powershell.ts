@@ -1,5 +1,5 @@
-import type { Reader, Shell } from "./reader.ts";
-import { findSubstitutions, takeSubstitution } from "./substitution.ts";
+import type { Reader, Rule, Shell } from "./reader.ts";
+import { takeSubstitution } from "./substitution.ts";
 
 /**
  * PowerShell, checked with version 7.4. A backtick escapes, not a backslash. It also takes the curly
@@ -9,34 +9,35 @@ export const powershell: Shell = {
   rules: [
     newline, // before space: a newline is one too
     space,
+    hashInWord, // before the comments
     blockComment, // before redirection: `<#` starts with one
     comment,
     assignment, // before variable: it starts with one
+    hashtableValue,
     backtick,
     hereString, // before variable: `@` also starts one
     singleQuotes,
     doubleQuotes,
-    subexpression, // before variable: `$(` is not one
+    subexpression, // before variable: `$` starts both
+    variableInBraces, // the same
     redirection,
     callOperator, // before operator: `&` can be both
     dotOperator,
     operator,
-    variableInBraces, // before bracket: `${a b}` is one word
     bracket,
     variable,
     wildcard,
     dash,
+    invisibleCharacter,
   ],
+  nullDevice: "$null",
   finishWord(word, reader) {
     if (word.raw === "--%") reader.problems.push("'--%' changes how the rest of the line is read");
   },
 };
 
-/**
- * PowerShell splits words at Unicode spaces and at the next-line mark (U+0085). It does not at the
- * zero-width space and the byte order mark; here those two split as well.
- */
-const SPACE = /[\s\u0085\u200b\ufeff]/;
+/** Every Unicode space and the next-line mark (U+0085), but not the byte order mark, which `\s` has. */
+const SPACE = /(?!\ufeff)[\s\u0085]/;
 const SINGLE_QUOTE = /['\u2018\u2019\u201a\u201b]/;
 const DOUBLE_QUOTE = /["\u201c\u201d\u201e]/;
 
@@ -53,19 +54,34 @@ function space(reader: Reader): boolean {
   return true;
 }
 
+/** In `a#b` and `a<#b`, `#` is a letter. After `'a'`, `$(a)` or `a,` a new word starts, and so a comment. */
+function hashInWord(reader: Reader): boolean {
+  const hash = reader.inWord && reader.match(/<?#/y);
+  if (!hash) return false;
+  const word = reader.rawWord;
+  const last = word.slice(-1);
+  const { quoted, glob } = reader.word; // a search in the text would be slow in `a#a#a#...`
+  if (quoted || glob || /[,)\]]/.test(last)) reader.problems.push("a # after a quote or a bracket");
+  if (/^@?['"\u2018-\u201e]/.test(word) || /[,)]/.test(last)) reader.endWord();
+  else reader.take(hash[0].length);
+  return true;
+}
+
 /** `<# ... #>` */
 function blockComment(reader: Reader): boolean {
   if (!reader.lookingAt("<#")) return false;
   const end = reader.findClosing("#>", reader.position + 2, "unterminated comment");
-  reader.endWord();
   reader.skipTo(end + 2);
   return true;
 }
 
-/** `# ...`, but not `a#b`. */
+const COMMENT = /#[^\r\n]*/y;
+
+/** `# ...`. A `\r` alone also ends the line. */
 function comment(reader: Reader): boolean {
-  if (reader.char !== "#" || reader.inWord) return false;
-  reader.skipToLineEnd();
+  const found = reader.char === "#" && reader.match(COMMENT);
+  if (!found) return false;
+  reader.skip(found[0].length);
   return true;
 }
 
@@ -87,63 +103,93 @@ function assignment(reader: Reader): boolean {
   return true;
 }
 
+/** `@{ a = npm install x }` runs npm: what follows the `=` is a command of its own. */
+function hashtableValue(reader: Reader): boolean {
+  if (reader.char !== "=" || reader.openBraces.at(-1) !== "@{") return false;
+  if (reader.segment.words.length + (reader.inWord ? 1 : 0) > 1) return false;
+  reader.takeOperator("=");
+  return true;
+}
+
 /** `` `x `` is a literal x. An escaped space or newline is part of a word, but does not start one. */
 function backtick(reader: Reader): boolean {
   if (reader.char !== "`") return false;
-  const { next } = reader;
-  if (!reader.inWord && (next === "" || SPACE.test(next))) {
+  if (!reader.inWord && (reader.next === "" || SPACE.test(reader.next))) {
     reader.skip(2);
   } else {
+    if (/^[-\u2013-\u2015]/.test(reader.rawWord)) reader.problems.push("a backtick inside an option");
     reader.word.quoted = true;
-    reader.take(2, next);
+    takeEscape(reader);
   }
   return true;
 }
 
-const HERE_STRING_START = /^@['"\u2018-\u201e][ \t]*\r?\n/;
-/** With more spaces than this before the newline, it is not seen as a here-string. */
-const LONGEST_HERE_STRING_START = 80;
+const UNICODE_ESCAPE = /`u\{([0-9a-fA-F]{1,6})\}/y;
+const CONTROL_CHARACTERS: Record<string, string> = { n: "\n", r: "\r", t: "\t", v: "\v", f: "\f" };
+
+/** `` `n `` is a newline, `` `u{6e} `` is `n`, and `` `$ `` is a plain `$`. */
+function takeEscape(reader: Reader): void {
+  const [all, code] = reader.match(UNICODE_ESCAPE) ?? [];
+  const codePoint = Number.parseInt(code ?? "", 16);
+  if (all !== undefined && codePoint <= 0x10ffff) reader.take(all.length, String.fromCodePoint(codePoint));
+  else reader.take(2, CONTROL_CHARACTERS[reader.next] ?? reader.next);
+}
+
+const HERE_STRING_START = /@['"\u2018-\u201e](?:(?![\r\n\ufeff])[\s\u0085])*(?=[\r\n])/y;
+const SINGLE_HERE_STRING_END = /(?:\r\n?|\n)['\u2018\u2019\u201a\u201b]@/y;
+const DOUBLE_HERE_STRING_END = /(?:\r\n?|\n)["\u201c\u201d\u201e]@/y;
 
 /**
  * `@'<newline>it's text<newline>'@`: quotes inside are plain text, and only a line that starts with
  * `'@` ends it. With double quotes, the `$(...)` inside runs.
  */
 function hereString(reader: Reader): boolean {
-  const { source, position, segment, word } = reader;
-  if (reader.char !== "@" || reader.inWord) return false;
-  const [start] = HERE_STRING_START.exec(source.slice(position, position + LONGEST_HERE_STRING_START)) ?? [];
-  if (start === undefined) return false;
-
+  const start = reader.char === "@" && reader.match(HERE_STRING_START);
+  if (!start) return false;
+  // `a@'` is a word and a string, but in `a,@'` or `'a'+@'` a here-string starts
+  if (reader.inWord) reader.problems.push("a here-string in the middle of a word");
   const literal = SINGLE_QUOTE.test(reader.next);
-  const bodyStart = position + start.length;
-  const end = literal ? /\n['\u2018\u2019\u201a\u201b]@/g : /\n["\u201c\u201d\u201e]@/g;
-  end.lastIndex = bodyStart - 1; // an empty body: the first newline is also the last one
-  const closing = end.exec(source);
-  if (!closing) reader.problems.push("unterminated here-string");
-  const bodyEnd = closing ? closing.index : source.length;
-  const body = source.slice(bodyStart, bodyEnd);
-  if (!literal && body.includes("$(")) {
-    word.dynamic = true;
-    const quoted = `"${body.replace(/["`\u201c-\u201e]/g, " ")}"`;
-    segment.substitutions.push(...findSubstitutions(quoted, powershell));
+  const end = literal ? SINGLE_HERE_STRING_END : DOUBLE_HERE_STRING_END;
+  const rules = literal ? [] : reader.segment.called ? INSIDE_TEXT : INSIDE_VALUE;
+  reader.word.quoted = true;
+  reader.take(start[0].length, "");
+  if (!reader.match(end)) reader.take(reader.lookingAt("\r\n") ? 2 : 1, "");
+  while (!reader.atEnd) {
+    const closing = reader.match(end);
+    if (closing) {
+      reader.skip(closing[0].length);
+      return true;
+    }
+    reader.readWith(rules);
   }
-  word.quoted = true;
-  reader.takeTo(bodyEnd + 3, body);
+  reader.problems.push("unterminated here-string");
   return true;
 }
 
 /** `'it''s'`: two quotes are one, and nothing else is special. */
 function singleQuotes(reader: Reader): boolean {
-  if (!SINGLE_QUOTE.test(reader.char)) return false;
+  return takeQuoted(reader, SINGLE_QUOTE, []);
+}
+
+/** `"..."`: two quotes are one, and variables, `$(...)` and backticks keep their meaning. */
+function doubleQuotes(reader: Reader): boolean {
+  return takeQuoted(reader, DOUBLE_QUOTE, INSIDE_TEXT);
+}
+
+function takeQuoted(reader: Reader, quote: RegExp, rules: Rule[]): boolean {
+  if (!quote.test(reader.char)) return false;
+  const isWholeWord = !reader.inWord;
+  const plainQuote = quote === SINGLE_QUOTE ? "'" : '"';
   reader.word.quoted = true;
   reader.take(1, "");
   while (!reader.atEnd) {
-    if (!SINGLE_QUOTE.test(reader.char)) {
-      reader.take(1);
-    } else if (SINGLE_QUOTE.test(reader.next)) {
-      reader.take(2, "'");
+    if (!quote.test(reader.char)) {
+      reader.readWith(rules);
+    } else if (quote.test(reader.next)) {
+      reader.take(2, plainQuote);
     } else {
       reader.skip(1);
+      if (isWholeWord) checkAfterString(reader);
       return true;
     }
   }
@@ -151,47 +197,49 @@ function singleQuotes(reader: Reader): boolean {
   return true;
 }
 
-/** `"..."`: two quotes are one, and variables, `$(...)` and backticks keep their meaning. */
-function doubleQuotes(reader: Reader): boolean {
-  if (!DOUBLE_QUOTE.test(reader.char)) return false;
-  reader.word.quoted = true;
-  reader.take(1, "");
-  while (!reader.atEnd) {
-    if (DOUBLE_QUOTE.test(reader.char)) {
-      if (!DOUBLE_QUOTE.test(reader.next)) {
-        reader.skip(1);
-        return true;
-      }
-      reader.take(2, '"');
-    } else if (reader.char === "`") {
-      reader.take(2, reader.next);
-    } else if (!subexpression(reader)) {
-      if (reader.char === "$" && /[\w{:?$^]/.test(reader.next)) reader.word.dynamic = true;
-      reader.take(1);
-    }
-  }
-  reader.problems.push("unterminated quote");
+/** `& 'npm'install x` runs `npm install x`: a string that starts a word is the whole word. */
+function checkAfterString(reader: Reader): void {
+  const isExpression = reader.segment.words.length === 0 && !reader.segment.called;
+  const joined = isExpression ? /[\w'"\u2018-\u201e$`\\/~@]/ : /[^\s;|&(){}<>,.[:#]/;
+  if (joined.test(reader.char)) reader.problems.push("a string and the text after it are two words");
+}
+
+/** `$x` inside a text. */
+function variableInText(reader: Reader): boolean {
+  if (reader.char !== "$") return false;
+  if (/[\w:?$^]/.test(reader.next)) reader.word.dynamic = true;
+  reader.take(1);
   return true;
 }
 
-/** `$(...)` */
+function backtickInText(reader: Reader): boolean {
+  if (reader.char !== "`") return false;
+  takeEscape(reader);
+  return true;
+}
+
+/** The rules between double quotes. */
+const INSIDE_TEXT: Rule[] = [backtickInText, subexpression, variableInBraces, variableInText];
+/** A here-string is a message or a file, unless it is called: a `$x` in it does not hide a program. */
+const INSIDE_VALUE: Rule[] = [backtickInText, subexpression, variableInBraces];
+
+/** `$(...)`. In `& $(Get-Command npm)` it computes the name of the program. */
 function subexpression(reader: Reader): boolean {
   if (!reader.lookingAt("$(")) return false;
-  takeSubstitution(reader, skipQuoted);
+  if (isProgramName(reader)) reader.segment.dynamicCall = true;
+  takeSubstitution(reader);
   return true;
 }
 
-/** Index after `` `x ``, `'...'` or `"..."`, or `index` itself if there is none. */
-function skipQuoted(source: string, index: number): number {
-  const char = source.charAt(index);
-  if (char === "`") return index + 2;
-  const quote = [SINGLE_QUOTE, DOUBLE_QUOTE].find((kind) => kind.test(char));
-  if (!quote) return index;
-  let i = index + 1;
-  while (i < source.length && !quote.test(source.charAt(i))) {
-    i += quote === DOUBLE_QUOTE && source[i] === "`" ? 2 : 1;
-  }
-  return i + 1;
+/** `${name with spaces}`, also between quotes: a quote in the name does not end the text. */
+function variableInBraces(reader: Reader): boolean {
+  if (!reader.lookingAt("${")) return false;
+  const end = reader.source.indexOf("}", reader.position);
+  const name = reader.source.slice(reader.position, end < 0 ? reader.source.length : end + 1);
+  if (name.includes("`")) reader.problems.push("a variable name with a backtick");
+  reader.word.dynamic = true;
+  reader.take(name.length);
+  return true;
 }
 
 /** `>f`, `2>f`, `*>f` (all streams) and `2>&1`. */
@@ -213,7 +261,7 @@ function callOperator(reader: Reader): boolean {
   if (reader.char !== "&" || reader.next === "&") return false;
   if (!reader.atCommandStart || reader.redirectNeedsTarget) return false;
   reader.skip(1);
-  startCall(reader);
+  reader.segment.called = true;
   return true;
 }
 
@@ -224,15 +272,13 @@ function dotOperator(reader: Reader): boolean {
   if (segment.words.length > 0 || word.text !== "") return false;
   reader.take(1);
   reader.dropWord();
-  startCall(reader);
+  reader.segment.called = true;
   return true;
 }
 
-/** The next word is a program. In `& (Get-Command npm)` its name is computed. */
-function startCall(reader: Reader): void {
-  reader.segment.called = true;
-  while (reader.char !== "\n" && SPACE.test(reader.char)) reader.skip(1);
-  if (reader.char === "(" || reader.lookingAt("$(")) reader.segment.dynamicCall = true;
+/** The next thing is what `&` or `.` calls. */
+function isProgramName(reader: Reader): boolean {
+  return reader.segment.called && reader.segment.words.length === 0 && !reader.inWord;
 }
 
 const OPERATOR = /&&|\|\||[;|&]/y;
@@ -244,25 +290,25 @@ function operator(reader: Reader): boolean {
   return true;
 }
 
-/** `${name with spaces}`. The `$` was read before. */
-function variableInBraces(reader: Reader): boolean {
-  if (reader.char !== "{" || !reader.inWord || !reader.word.text.endsWith("$")) return false;
-  const end = reader.source.indexOf("}", reader.position);
-  reader.word.dynamic = true;
-  reader.takeTo(end < 0 ? reader.source.length : end + 1);
-  return true;
-}
-
 /** `(a)` and `{ a }` hold commands. `function f { ... }` also gives them a name. */
 function bracket(reader: Reader): boolean {
   if (!"(){}".includes(reader.char)) return false;
-  const [keyword, name] = reader.segment.words;
-  if (reader.char === "{" && name && /^(?:function|filter)$/i.test(keyword?.text ?? "")) {
-    reader.functions.push(name.text.replace(/^\w+:/, "")); // `function global:f`
-    reader.segment.words = [];
+  if (reader.char === "(" && isProgramName(reader)) reader.segment.dynamicCall = true;
+  if (reader.char === "{") {
+    reader.openBraces.push(reader.rawWord === "@" ? "@{" : "{");
+    nameFunction(reader);
   }
+  if (reader.char === "}") reader.openBraces.pop();
   reader.takeOperator(reader.char);
   return true;
+}
+
+function nameFunction(reader: Reader): void {
+  reader.endWord();
+  const [keyword, name] = reader.segment.words;
+  if (!name || !/^(?:function|filter)$/i.test(keyword?.text ?? "")) return;
+  reader.functions.push(name.text.replace(/^\w+:/, "")); // `function global:f`
+  reader.segment.words = [];
 }
 
 /** `$x`, or `@options`, which puts a list of options in the command. */
@@ -285,5 +331,13 @@ function wildcard(reader: Reader): boolean {
 function dash(reader: Reader): boolean {
   if (reader.inWord || !/[\u2013-\u2015]/.test(reader.char)) return false;
   reader.take(1, "-");
+  return true;
+}
+
+/** PowerShell reads a zero-width space or a byte order mark as a letter. Nobody writes one on purpose. */
+function invisibleCharacter(reader: Reader): boolean {
+  if (!/[\u200b\ufeff]/.test(reader.char)) return false;
+  reader.problems.push("an invisible character");
+  reader.take(1);
   return true;
 }

@@ -1,8 +1,11 @@
 import type { CommandAnalysis, PackageInvocation, SafeChainInstallInfo } from "../types.ts";
 
 /**
- * The reasons to stop a command. Each function looks at one of them and returns the message for the
- * agent, or null when there is nothing wrong.
+ * Reasons to stop an install that Safe Chain would not see. Each function looks at one of them and
+ * returns the message for the agent, or null when there is nothing wrong.
+ *
+ * Other reasons are found elsewhere: tampering and commands that cannot be read in `parser/`, limits
+ * of one agent in `agent-answer.ts`, and file edits in `evaluateFileWrite`.
  */
 
 export const COMPOUND_REASON =
@@ -10,7 +13,7 @@ export const COMPOUND_REASON =
   "Run the package installation as its own command so safe-chain-guard can wrap it " +
   "without altering permissions on other commands.";
 
-/** It changes Safe Chain, the hooks or the package registry, or it cannot be read with certainty. */
+/** What the parser found: a change to Safe Chain, hooks or registries, or text that it cannot read. */
 export function forbiddenCommand(analysis: CommandAnalysis): string | null {
   const [tampering] = analysis.tamperingReasons;
   if (tampering !== undefined) return `[safe-chain-guard] Blocked: ${tampering}`;

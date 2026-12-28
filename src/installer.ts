@@ -38,9 +38,9 @@ export interface InstallActionResult {
 const HOOK_TIMEOUT_SECONDS = 10;
 
 function hookGroups(harness: HarnessKind, command: string): HookGroup[] {
-  const { matchers, hookFields } = AGENTS[harness];
-  return [matchers.shell, matchers.files].map((matcher) => ({
-    matcher,
+  const { tools, hookFields } = AGENTS[harness];
+  return [tools.shell, tools.files].map((names) => ({
+    matcher: names.join("|"),
     hooks: [{ type: "command", command, timeout: HOOK_TIMEOUT_SECONDS, ...hookFields }],
   }));
 }

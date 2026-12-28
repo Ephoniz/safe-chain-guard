@@ -1,7 +1,16 @@
-import { decodeAnsiC } from "./ansi-c.ts";
 import { takeHeredocBodies, takeHeredocStart } from "./bash-heredoc.ts";
-import { newSegment, type Reader, type Rule, type Shell } from "./reader.ts";
-import { findSubstitutions, takeSubstitution } from "./substitution.ts";
+import {
+  backslash,
+  backticks,
+  commandSubstitution,
+  dollarQuotes,
+  doubleQuotes,
+  expansion,
+  INSIDE_DOUBLE_QUOTES,
+  singleQuotes,
+} from "./bash-words.ts";
+import { newSegment, type Reader, type Shell } from "./reader.ts";
+import { findSubstitutions } from "./substitution.ts";
 
 /**
  * bash, and with it sh, dash and zsh. The rules say where one of those reads a line in another way
@@ -15,13 +24,15 @@ export const bash: Shell = {
     backslash,
     singleQuotes,
     doubleQuotes,
-    dollar,
+    dollarQuotes, // before expansion: `$` starts both
+    expansion,
     backticks,
     redirection,
     redirectionOfBothStreams, // before operator: `&>` starts with one
     operator,
     functionDefinition, // before openParen: `()` starts with one
     openParen,
+    closeParen,
     brace,
     wildcard,
     zshCommandPath,
@@ -43,8 +54,9 @@ function newline(reader: Reader): boolean {
   const isWindowsNewline = reader.lookingAt("\r\n");
   if (reader.char !== "\n" && !isWindowsNewline) return false;
   reader.takeOperator("\n", isWindowsNewline ? 2 : 1);
-  for (const body of takeHeredocBodies(reader)) {
-    for (const command of findSubstitutions(`"${body.replace(/"/g, " ")}"`, bash)) {
+  const bodies = takeHeredocBodies(reader);
+  for (const body of reader.isInside ? [] : bodies) {
+    for (const command of findSubstitutions(body, reader, INSIDE_DOUBLE_QUOTES)) {
       reader.segments.push({ ...newSegment(""), raw: command, substitutions: [command] });
     }
   }
@@ -55,152 +67,15 @@ function newline(reader: Reader): boolean {
 /** `# ...`, but not `a#b`. */
 function comment(reader: Reader): boolean {
   if (reader.char !== "#" || reader.inWord) return false;
-  reader.skipToLineEnd();
-  return true;
-}
-
-/** `a\ b` is one word. A backslash at the end of a line continues it: `np\<newline>m` is `npm`. */
-function backslash(reader: Reader): boolean {
-  if (reader.char !== "\\") return false;
-  if (reader.next === "\n") {
-    reader.skip(2);
-  } else if (reader.lookingAt("\\\r\n")) {
-    reader.skip(3);
-  } else {
-    reader.word.quoted = true;
-    reader.take(2, reader.next);
+  const newline = reader.source.indexOf("\n", reader.position);
+  const end = newline < 0 ? reader.source.length : newline;
+  // bash 3.2, the one that comes with macOS, ends a `$(...)` at a `)` in a comment
+  if (reader.isInside && /^[^(]*\)/.test(reader.source.slice(reader.position, end))) {
+    reader.problems.push("a ) in a comment inside $( )");
   }
+  if (reader.openExpression?.kind === "arithmetic") reader.problems.push("a # inside (( ))");
+  reader.skipTo(end);
   return true;
-}
-
-/** `'...'`: nothing is special until the next quote. */
-function singleQuotes(reader: Reader): boolean {
-  if (reader.char !== "'") return false;
-  const end = reader.findClosing("'", reader.position + 1, "unterminated quote");
-  reader.word.quoted = true;
-  reader.takeTo(end + 1, reader.source.slice(reader.position + 1, end));
-  return true;
-}
-
-const INSIDE_DOUBLE_QUOTES: Rule[] = [backslashInDoubleQuotes, expansion, backticks];
-
-/** `"..."`: only `$`, backticks and some escapes are special. */
-function doubleQuotes(reader: Reader): boolean {
-  if (reader.char !== '"') return false;
-  reader.word.quoted = true;
-  reader.take(1, "");
-  while (!reader.atEnd) {
-    if (reader.char === '"') {
-      reader.skip(1);
-      return true;
-    }
-    reader.readWith(INSIDE_DOUBLE_QUOTES);
-  }
-  reader.problems.push("unterminated quote");
-  return true;
-}
-
-/** `"\$"` is `$`, but `"\d"` keeps its backslash. */
-function backslashInDoubleQuotes(reader: Reader): boolean {
-  if (reader.char !== "\\") return false;
-  const { next } = reader;
-  if (next === "\n") reader.skip(2);
-  else reader.take(2, /[$`"\\]/.test(next) ? next : `\\${next}`);
-  return true;
-}
-
-/** `$` outside double quotes, where it can also start a string. */
-function dollar(reader: Reader): boolean {
-  if (reader.char !== "$") return false;
-  if (reader.next === "'") {
-    ansiCString(reader);
-  } else if (reader.next === '"') {
-    reader.skip(1); // `$"..."` is a translated string: the same as `"..."`
-  } else {
-    expansion(reader);
-  }
-  return true;
-}
-
-/** `$(...)`, `${...}` or `$x`. */
-function expansion(reader: Reader): boolean {
-  if (reader.char !== "$") return false;
-  if (reader.next === "(") {
-    takeSubstitution(reader, skipQuoted);
-  } else if (reader.next === "{") {
-    parameterExpansion(reader);
-  } else if (/[A-Za-z0-9_@*#?$!-]/.test(reader.next)) {
-    reader.word.dynamic = true;
-    reader.take(2);
-  } else {
-    reader.take(1);
-  }
-  return true;
-}
-
-/** `${a:-$(npm install x)}`: the default value can hold commands. */
-function parameterExpansion(reader: Reader): void {
-  const { source, position, segment } = reader;
-  const end = findClosingBrace(source, position + 1);
-  if (end >= source.length) reader.problems.push("unterminated ${ }");
-  // Operators mean nothing here. Without them the text reads as the words of one command
-  const words = source.slice(position + 2, end).replace(/[;&|<>#\n]/g, " ");
-  segment.substitutions.push(...findSubstitutions(words, bash));
-  reader.word.dynamic = true;
-  reader.takeTo(end + 1);
-}
-
-function findClosingBrace(source: string, open: number): number {
-  let depth = 0;
-  for (let i = open; i < source.length; i++) {
-    const char = source[i];
-    if (char === "\\") i++;
-    else if (char === "{") depth++;
-    else if (char === "}" && --depth === 0) return i;
-  }
-  return source.length;
-}
-
-/** `$'a\tb'`: a string with the escapes of C. sh does not know it, and ends `$'\''` at another quote. */
-function ansiCString(reader: Reader): void {
-  const { source } = reader;
-  const start = reader.position + 2;
-  let end = start;
-  while (end < source.length && source[end] !== "'") end += source[end] === "\\" ? 2 : 1;
-  if (end >= source.length) reader.problems.push("unterminated quote");
-  const body = source.slice(start, end);
-  if (body.includes("\\'")) {
-    reader.problems.push("$'...' with an escaped quote ends elsewhere in plain sh");
-  }
-  reader.word.quoted = true;
-  reader.takeTo(end + 1, decodeAnsiC(body));
-}
-
-/** The old form of `$(...)`. A backslash inside protects only a backtick, a backslash or a `$`. */
-function backticks(reader: Reader): boolean {
-  if (reader.char !== "`") return false;
-  const { source } = reader;
-  let command = "";
-  let i = reader.position + 1;
-  for (; i < source.length && source[i] !== "`"; i++) {
-    if (source[i] === "\\" && /[`\\$]/.test(source.charAt(i + 1))) i++;
-    command += source[i];
-  }
-  if (i >= source.length) reader.problems.push("unterminated backtick");
-  reader.segment.substitutions.push(command);
-  reader.word.dynamic = true;
-  reader.takeTo(i + 1);
-  return true;
-}
-
-/** Index after `\x`, `'...'` or `"..."`, or `index` itself if there is none. */
-function skipQuoted(source: string, index: number): number {
-  const quote = source[index];
-  if (quote === "\\") return index + 2;
-  if (quote !== "'" && quote !== '"') return index;
-  let i = index + 1;
-  while (i < source.length && source[i] !== quote) i += quote === '"' && source[i] === "\\" ? 2 : 1;
-  return i + 1;
 }
 
 const REDIRECTION = /<<<|>>|>\||>&|<>|<&|>|</y;
@@ -209,12 +84,18 @@ const REDIRECTION = /<<<|>>|>\||>&|<>|<&|>|</y;
 function redirection(reader: Reader): boolean {
   if (reader.char !== "<" && reader.char !== ">") return false;
   if (reader.next === "(") {
-    takeSubstitution(reader, skipQuoted);
+    commandSubstitution(reader);
     return true;
   }
+  checkArray(reader);
   reader.endWordBeforeRedirect(/^(?:\d+|\{\w+\})$/);
   if (reader.lookingAt("<<") && !reader.lookingAt("<<<")) {
-    takeHeredocStart(reader);
+    if (reader.openExpression) {
+      reader.problems.push("<< inside (( )) is a heredoc only in sh");
+      reader.skip(2);
+    } else {
+      takeHeredocStart(reader);
+    }
     return true;
   }
   const op = reader.match(REDIRECTION)?.[0] ?? reader.char;
@@ -234,17 +115,22 @@ function redirectionOfBothStreams(reader: Reader): boolean {
   return true;
 }
 
-const OPERATOR = /&&|\|\||\|&|;;|[;|&)]/y;
+const OPERATOR = /&&|\|\||\|&|;;|[;|&]/y;
 
 function operator(reader: Reader): boolean {
   const found = reader.match(OPERATOR);
   if (!found) return false;
+  checkArray(reader);
   reader.takeOperator(found[0]);
   return true;
 }
 
-/** `()` or `( )`. With more spaces than this, it is not seen as a function. */
-const EMPTY_PARENS = /\(\s{0,38}\)/y;
+/** `a=(b; c)` is an error, after which bash goes on with the next line, even in the middle of a text. */
+function checkArray(reader: Reader): void {
+  if (reader.openExpression?.kind === "array") reader.problems.push("an operator inside a=( )");
+}
+
+const EMPTY_PARENS = /\(\s*\)/y;
 
 /** `npm() { ... }` defines a function: from here on, `npm` is something else. */
 function functionDefinition(reader: Reader): boolean {
@@ -262,8 +148,18 @@ function functionDefinition(reader: Reader): boolean {
 /** `(a; b)` runs commands. Directly after a word it is a pattern: `*.@(js|ts)`, or `*(.)` in zsh. */
 function openParen(reader: Reader): boolean {
   if (reader.char !== "(") return false;
+  const parensBefore = reader.openParens;
+  if (/^\w+\+?=$/.test(reader.rawWord)) reader.openExpression ??= { kind: "array", parensBefore };
+  else if (reader.next === "(") reader.openExpression ??= { kind: "arithmetic", parensBefore };
   if (reader.inWord) reader.word.glob = true;
   reader.takeOperator("(");
+  return true;
+}
+
+function closeParen(reader: Reader): boolean {
+  if (reader.char !== ")") return false;
+  reader.takeOperator(")");
+  if (reader.openExpression?.parensBefore === reader.openParens) reader.openExpression = null;
   return true;
 }
 

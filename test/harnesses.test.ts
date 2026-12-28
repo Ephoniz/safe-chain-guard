@@ -152,9 +152,9 @@ test("payload shapes: every field that can carry a command or a path is read", (
     parseHookInput({ toolCall: { name: "run_command", args }, ...extra });
 
   assert.deepEqual(claude({ cmd: "npm i x" }).commands, ["npm i x"]);
-  assert.deepEqual(claude({ command: "a", cmd: "b" }).commands, ["a"]);
+  assert.deepEqual(claude({ command: "a", cmd: "b" }).commands, ["a", "b"]);
   assert.deepEqual(claude({ cmd: 7 }).commands, []);
-  assert.deepEqual(agy({ CommandLine: "a", command: "b" }).commands, ["a"]);
+  assert.deepEqual(agy({ CommandLine: "a", command: "b" }).commands, ["a", "b"]);
 
   // Batch tools
   assert.deepEqual(

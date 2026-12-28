@@ -96,7 +96,7 @@ test("programs that change files may not name a protected one, and programs that
   expectAll("tamper", [
     "find /home/pam/.codex -delete",
     "find /home/pam/.codex -exec x",
-    "find /home/pam/.codex -fprint x",
+    "find . -fprint /home/pam/.codex/hooks.json",
     "awk -i inplace 1 /home/pam/.codex/hooks.json",
     "sed --in-place 1d /home/pam/.codex/hooks.json",
   ]);

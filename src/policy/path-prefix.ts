@@ -28,14 +28,15 @@ function pathStatement(info: SafeChainInstallInfo, shell: ShellFlavor, platform:
   return `export PATH=${quoteForBash(`${toPosixPath(shims)}:${toPosixPath(info.binDir)}`)}:"$PATH" && `;
 }
 
+/** Empty when no name is safe to write in a command. */
 function removeFunctionsStatement(tools: string[], shell: ShellFlavor): string {
   const names = [...new Set(tools.filter((tool) => PLAIN_TOOL_NAME.test(tool)))];
   if (names.length === 0) return "";
   if (shell === "powershell") {
     const functions = names.map((name) => `Function:\\${name}`).join(",");
-    return `Remove-Item ${functions} -ErrorAction SilentlyContinue; `;
+    return `Remove-Item ${functions} -ErrorAction SilentlyContinue;`;
   }
-  return `unset -f ${names.join(" ")} 2>/dev/null || true; `;
+  return `unset -f ${names.join(" ")} 2>/dev/null || true;`;
 }
 
 export function buildSafeChainPrefix(
@@ -44,7 +45,23 @@ export function buildSafeChainPrefix(
   tools: string[] = [],
   platform: NodeJS.Platform = process.platform,
 ): string {
-  return removeFunctionsStatement(tools, shell) + pathStatement(info, shell, platform);
+  const removal = removeFunctionsStatement(tools, shell);
+  return (removal && `${removal} `) + pathStatement(info, shell, platform);
+}
+
+/**
+ * The prefix for a place after `. venv/bin/activate && `. In bash the first part stands in braces, or
+ * its `|| true` would also hide a failed activation, and the install would go on without it.
+ */
+export function buildPrefixAfterActivation(
+  info: SafeChainInstallInfo,
+  shell: ShellFlavor,
+  tools: string[],
+  platform: NodeJS.Platform,
+): string {
+  const removal = removeFunctionsStatement(tools, shell);
+  if (shell === "powershell" || !removal) return buildSafeChainPrefix(info, shell, tools, platform);
+  return `{ ${removal} } && ${pathStatement(info, shell, platform)}`;
 }
 
 export function prependSafeChainPath(

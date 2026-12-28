@@ -53,6 +53,8 @@ function areArgumentsPlainForPython(args: string[], acceptsFiles: boolean): bool
   });
 }
 
+const PLAIN_PIP_COMMANDS = set("install sync");
+
 /**
  * A plain install from the default registry, with nothing that could run or write anything else.
  * In Claude Code's auto mode only these skip its own review.
@@ -65,12 +67,10 @@ export function isSimpleInstall(tool: string, args: string[]): boolean {
   if (!plainInstalls.has(command)) return false;
   if (!PYTHON_MODULE_MANAGERS.has(tool)) return rest.every(isPlainForNode);
 
-  const acceptsFiles = rest[0] === "sync"; // `uv pip sync requirements.txt`
-  if (tool === "uv" && command === "pip") {
-    const isInstall = rest[0] === "install" || rest[0] === "sync";
-    return isInstall && areArgumentsPlainForPython(rest.slice(1), acceptsFiles);
-  }
-  return areArgumentsPlainForPython(rest, acceptsFiles);
+  if (tool !== "uv" || command !== "pip") return areArgumentsPlainForPython(rest, false);
+  const [pipCommand = "", ...pipArgs] = rest;
+  // `uv pip sync requirements.txt` takes files instead of packages
+  return PLAIN_PIP_COMMANDS.has(pipCommand) && areArgumentsPlainForPython(pipArgs, pipCommand === "sync");
 }
 
 const URL_SOURCE = /(?:^|[@\s])(?:https?|git|ssh|file|git\+\w+):/i;

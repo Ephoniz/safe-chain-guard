@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { decodeAnsiC } from "../src/lexer/ansi-c.ts";
 import { type Reader, readCommandLine, type Shell } from "../src/lexer/reader.ts";
-import { findClosingParen } from "../src/lexer/substitution.ts";
 import { type Dialect, lex, type Segment } from "../src/lexer.ts";
 
 /** The pieces of the lexer on their own. test/lexer.test.ts has the reading of each shell. */
@@ -40,14 +39,19 @@ test("a shell is a list of rules: the first one that reads something wins", () =
   assert.deepEqual(problems, ["a bad word"]);
 });
 
-test("the closing parenthesis is the one outside the quotes", () => {
-  const skipStars = (source: string, index: number): number =>
-    source[index] === "*" ? source.indexOf("*", index + 1) + 1 : index;
-  const close = (source: string): number => findClosingParen(source, source.indexOf("("), skipStars);
-  assert.equal(close("(a)"), 2);
-  assert.equal(close("$(a (b) c) d"), 9);
-  assert.equal(close("(*)* a) b"), 6);
-  assert.equal(close("(a (b)"), "(a (b)".length, "never closed");
+test("a substitution ends where the shell's own rules say", () => {
+  const inside = (source: string, dialect: Dialect): string[] =>
+    lex(source, dialect).segments.flatMap((segment) => segment.substitutions);
+  assert.deepEqual(inside("a $(b (c) ')' \")\" $(d)) e)", "bash"), ["b (c) ')' \")\" $(d)"]);
+  assert.deepEqual(inside("a $(b # it's\n) c", "bash"), ["b # it's\n"]);
+  assert.deepEqual(inside("a $(b <<'E'\nit's :)\nE\n) c", "bash"), ["b <<'E'\nit's :)\nE\n"]);
+  assert.deepEqual(inside("a $(b <# it's :) #>) c", "powershell"), ["b <# it's :) #>"]);
+  assert.deepEqual(inside("a $(@'\nit's :)\n'@) c", "powershell"), ["@'\nit's :)\n'@"]);
+  assert.deepEqual(
+    inside("a $((1 << (2 + 3))) $((b[$(c)])) d", "bash"),
+    ["c"],
+    "arithmetic holds no command",
+  );
 });
 
 test("the escapes of $'...'", () => {

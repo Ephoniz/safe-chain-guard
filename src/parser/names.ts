@@ -1,11 +1,9 @@
 /** Reading single words: which program a name stands for, and whether text names a package manager. */
 import type { Word } from "../lexer.ts";
+import { ALL_PACKAGE_MANAGERS } from "../tools.ts";
 
 /** The names of package managers, as part of a regular expression. */
-export const MANAGER_NAMES = [
-  "npm|npx|pnpm|pnpx|yarn|bun|bunx|rush|rushx|corepack",
-  String.raw`pip[\d.]*|pipx|uv|uvx|poetry|pdm`,
-].join("|");
+export const MANAGER_NAMES = [...ALL_PACKAGE_MANAGERS, "corepack", String.raw`pip[\d.]+`].join("|");
 const MANAGER_MENTION = new RegExp(String.raw`(?:^|[^\w-])(?:${MANAGER_NAMES})(?:-cli\.js)?(?![\w-])`, "i");
 
 /** Also finds a name with quotes inside, such as `n''pm`. */
@@ -13,25 +11,17 @@ export function mentionsPackageManager(text: string): boolean {
   return MANAGER_MENTION.test(text) || MANAGER_MENTION.test(text.replace(/["'\\`^]/g, ""));
 }
 
-/**
- * Extract the exact binary basename (lowercased, stripping directory & Windows exec extension,
- * preserving version numbers like `pip3.12`, `python3.12`, `py`, `corepack`).
- */
-export function extractRawBinaryName(rawToken: string): string {
-  const cleaned = rawToken.replace(/^\\+/, "");
+/** `npm` for `C:\x\NPM.cmd`: in lower case, without folder and extension. A version stays: `pip3.12`. */
+export function baseName(text: string): string {
+  const cleaned = text.replace(/^\\+/, "");
   const lastSlash = Math.max(cleaned.lastIndexOf("/"), cleaned.lastIndexOf("\\"));
   const base = cleaned.slice(lastSlash + 1).toLowerCase();
   return base.replace(/\.(cmd|exe|com|ps1|bat|sh|cjs|mjs|js)$/i, "");
 }
 
-/**
- * Extract normalized lowercase executable name for policy matching:
- * - Strips `@version` suffixes (e.g. `pnpm@9` -> `pnpm`)
- * - Normalizes versioned pip binaries (`pip3.12` -> `pip3`)
- * - Maps entry-point scripts (`npm-cli.js`, `yarn-4.1.0.cjs`)
- */
-export function normalizeExecutableName(rawToken: string): string {
-  const base = extractRawBinaryName(rawToken).replace(/(?<=.)@[0-9a-z._-]+$/i, "");
+/** The name to look up in the lists: also without version (`pnpm@9`, `pip3.12`) and for `npm-cli.js`. */
+export function normalizeExecutableName(text: string): string {
+  const base = baseName(text).replace(/(?<=.)@[0-9a-z._-]+$/i, "");
   if (/^pip\d+(?:\.\d+)*$/.test(base)) return "pip3";
   if (base === "npm-cli" || base === "npx-cli") return base.slice(0, 3);
   if (/^yarn-(?:\d|berry|v?\d)/.test(base) || base === "yarnpkg") return "yarn";

@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { type Dialect, lex, type Word } from "../src/lexer.ts";
+import { couldBeManager } from "../src/parser/computed-names.ts";
 import { Findings } from "../src/parser/findings.ts";
-import { couldBeManager, findHiddenInstall } from "../src/parser/hidden-installs.ts";
+import { findHiddenInstall } from "../src/parser/hidden-installs.ts";
 import { findNodeEntryPoint, findPythonTarget } from "../src/parser/interpreters.ts";
 import { withoutTrailingSlashes } from "../src/parser/names.ts";
 import { type ProgramCall, readCall } from "../src/parser/program-call.ts";
 import { isSafeChainProgram, isShimPath } from "../src/parser/safe-chain-folders.ts";
 import { findShell, readShellScript } from "../src/parser/shells.ts";
 import { Variables } from "../src/parser/variables.ts";
+import { WorkBudget } from "../src/parser/work-budget.ts";
 import { analyzeCommand } from "../src/parser.ts";
 import type { ShellFlavor } from "../src/types.ts";
 
@@ -126,7 +128,8 @@ test("what Python and Node start", () => {
   assert.equal(python("-V"), null);
   assert.equal(python(""), null);
 
-  const node = (args: string): string | undefined => findNodeEntryPoint(args.split(" "))?.tool;
+  const node = (args: string): string | undefined =>
+    findNodeEntryPoint(args.split(" "), new WorkBudget())?.tool;
   assert.equal(node("/x/npm-cli.js i"), "npm");
   assert.equal(node("-r a --x /x/yarn.js"), "yarn");
   assert.equal(node("/x/corepack.js"), "npm");
@@ -171,7 +174,7 @@ test("Safe Chain's own programs are known by their folder", () => {
 
 test("variables remember what matters for a later install", () => {
   const read = (command: string, dialect?: Dialect): Array<string | boolean | null> => {
-    const variables = new Variables();
+    const variables = new Variables(new WorkBudget());
     variables.note(firstCall(command, dialect));
     return [variables.firstUnsafe, variables.changesPath, variables.holdsManager];
   };
@@ -186,15 +189,17 @@ test("variables remember what matters for a later install", () => {
 });
 
 test("a hidden install, and a program name that may be a package manager", () => {
-  const facts = { folders: FOLDERS, mentionsManager: true, variables: new Variables() };
-  const hidden = (command: string): string | null => findHiddenInstall(wordsOf(command), "bash", facts);
+  const budget = new WorkBudget();
+  const facts = { folders: FOLDERS, mentionsManager: true, variables: new Variables(budget), budget };
+  const hidden = (command: string): string | null => findHiddenInstall(wordsOf(command), facts);
   assert.equal(hidden("x npm --silent install y"), "npm install");
   assert.equal(hidden("x npm test, pip install y"), "pip install");
   assert.equal(hidden("x npm $v"), "npm $v");
   assert.equal(hidden("x 'sudo sh -c \"npm i y\"'"), "npm i");
   assert.equal(hidden("x npm test"), null);
-  assert.equal(hidden(`x ${"a ".repeat(2000)}`), "a package manager");
-  assert.equal(hidden(`x ${"a ".repeat(1999)}`), null);
+  assert.equal(hidden(`x ${"npm a ".repeat(40)}`), null);
+  assert.equal(hidden(`x ${"npm a ".repeat(41)}`), "npm");
+  assert.equal(hidden(`x ${"a ".repeat(3000)} npm test`), null);
 
   const possible = (program: string, ...args: string[]): boolean => {
     const [word] = wordsOf(program);

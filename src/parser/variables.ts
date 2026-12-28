@@ -1,8 +1,14 @@
-/** Variables set by the command, which can change where a later install goes. */
+/** Variables set by the command. They can change where an install goes, or hide what a word means. */
 import { isUnsafeInstallVariable } from "../tools.ts";
 import { mentionsPackageManager } from "./names.ts";
 import { type Assignment, type ProgramCall, parseAssignment } from "./program-call.ts";
 import { ITEM_SETTERS, VARIABLE_SETTERS } from "./programs.ts";
+import type { WorkBudget } from "./work-budget.ts";
+
+/** `$f`, `$env:F`, `${f}`, `%f%`. For `${f%.bak}` too, although that changes the value. */
+const REFERENCE = /\$\{(?:env:)?(\w+)[^{}]*\}|\$(?:env:)?(\w+)|%(\w+)%/gi;
+/** A value can use another variable: `d=~/.codex; f=$d/hooks.json`. */
+const MAX_VARIABLES_IN_VARIABLES = 3;
 
 export class Variables {
   /** The first one that changes the registry, the proxy or what is loaded into an install. */
@@ -10,6 +16,14 @@ export class Variables {
   changesPath = false;
   /** One of them holds the name of a package manager: `p=npm`. */
   holdsManager = false;
+
+  /** Every value that a variable got, by its name in lower case. */
+  private readonly values = new Map<string, Set<string>>();
+  private readonly budget: WorkBudget;
+
+  constructor(budget: WorkBudget) {
+    this.budget = budget;
+  }
 
   note(call: ProgramCall): void {
     const assignments = findAssignments(call);
@@ -22,20 +36,66 @@ export class Variables {
     // Thousands of variables can share one long value: read it once
     const values = new Set(assignments.map((assignment) => assignment.value));
     this.holdsManager ||= [...values].some((value) => mentionsPackageManager(value));
+    for (const { name, value } of findValues(call)) {
+      const key = name.replace(/^env:/i, "").toLowerCase();
+      this.values.set(key, (this.values.get(key) ?? new Set()).add(value));
+    }
+  }
+
+  /** What a word can mean with its variables filled in. Empty when none of them is known. */
+  expand(text: string): string[] {
+    const found: string[] = [];
+    let latest = [text];
+    for (let round = 0; round < MAX_VARIABLES_IN_VARIABLES && latest.length > 0; round++) {
+      latest = latest.flatMap((each) => this.fillIn(each));
+      found.push(...latest);
+    }
+    return found;
+  }
+
+  private fillIn(text: string): string[] {
+    let results = [""];
+    let end = 0;
+    for (const match of text.matchAll(REFERENCE)) {
+      const [reference, inBraces, plain, inCmd] = match;
+      const values = [...(this.values.get((inBraces ?? plain ?? inCmd ?? "").toLowerCase()) ?? [])];
+      if (values.length === 0) continue;
+      this.budget.spend(results.length * values.length * (1 + text.length / 1000));
+      const before = text.slice(end, match.index);
+      end = match.index + reference.length;
+      results = results.flatMap((result) => values.map((value) => result + before + value));
+    }
+    return end === 0 ? [] : results.map((result) => result + text.slice(end));
   }
 }
 
+/** `A=1`, `export A=1`, `$x = 1`, `Set-Item env:A 1` */
 function findAssignments(call: ProgramCall): Assignment[] {
-  const { segment, env, name, argTexts } = call;
+  const { segment, argTexts } = call;
   // PowerShell: `$x = ...`
-  const assigned = segment.raw.slice(0, 400).replace(/^[^=]*=/, "");
-  const found = [...segment.assigns.map((variable) => ({ name: variable, value: assigned })), ...env];
-  if (VARIABLE_SETTERS.has(name)) {
-    found.push(...argTexts.map(parseAssignment).filter((assignment) => assignment !== null));
-  }
-  if (ITEM_SETTERS.has(name) || /^\[(?:System\.)?Environment\]/i.test(call.program?.text ?? "")) {
+  const assigned = segment.raw.replace(/^[^=]*=/, "");
+  const found = [...segment.assigns.map((name) => ({ name, value: assigned })), ...inBash(call)];
+  if (ITEM_SETTERS.has(call.name) || /^\[(?:System\.)?Environment\]/i.test(call.program?.text ?? "")) {
     const value = argTexts.join(" ");
     found.push(...argTexts.filter((arg) => /^env:/i.test(arg)).map((arg) => ({ name: arg, value })));
   }
   return found;
 }
+
+function inBash({ env, name, argTexts }: ProgramCall): Assignment[] {
+  const setters = VARIABLE_SETTERS.has(name) ? argTexts.map(parseAssignment) : [];
+  return [...env, ...setters.filter((assignment) => assignment !== null)];
+}
+
+/** The same, word by word, and with loops: in `$f = Get-Item x` and `for f in x y`, f can be x. */
+function findValues(call: ProgramCall): Assignment[] {
+  const { segment, name, program, argTexts } = call;
+  const words = segment.words.map((word) => word.text.replace(/,$/, ""));
+  const found = [...inBash(call), ...segment.assigns.flatMap((variable) => valuesOf(variable, words))];
+  if (name === "for") found.push(...valuesOf(argTexts[0] ?? "", argTexts.slice(2)));
+  // `foreach ($f in x, y)`: the lexer gives the part in parentheses as a call of `$f`
+  if (/^in$/i.test(argTexts[0] ?? "")) found.push(...valuesOf(program?.text.slice(1) ?? "", words.slice(2)));
+  return found;
+}
+
+const valuesOf = (name: string, values: string[]): Assignment[] => values.map((value) => ({ name, value }));

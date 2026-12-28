@@ -59,6 +59,11 @@ export function isDisguisedManager(call: StartedCall): boolean {
   return ![program.text, `"${program.text}"`, `'${program.text}'`].includes(program.raw);
 }
 
+/** `||` is not a pipe. */
+export function readsPipe({ precedingOperator }: Segment): boolean {
+  return precedingOperator === "|" || precedingOperator === "|&";
+}
+
 export function parseAssignment(text: string): Assignment | null {
   const [, name, value] = /^([A-Za-z_][A-Za-z0-9_]*)\+?=([\s\S]*)$/.exec(text) ?? [];
   return name !== undefined && value !== undefined ? { name, value } : null;
@@ -175,7 +180,7 @@ function skipCommand(words: Word[], at: number): Skipped | null {
 }
 
 /** Programs that start the next one, with the options that are understood. */
-const LAUNCHERS_WITH_OPTIONS = new Map<string, { flags?: RegExp; withValue?: RegExp }>([
+const SEEN_THROUGH = new Map<string, { flags?: RegExp; withValue?: RegExp }>([
   ["env", {}],
   ["nohup", {}],
   ["time", { flags: /^-p$/ }],
@@ -185,7 +190,7 @@ const LAUNCHERS_WITH_OPTIONS = new Map<string, { flags?: RegExp; withValue?: Reg
 ]);
 
 function skipLauncher(name: string, words: Word[], at: number): Skipped | null {
-  const options = LAUNCHERS_WITH_OPTIONS.get(name);
+  const options = SEEN_THROUGH.get(name);
   if (!options) return null;
   let next = at + 1;
   while (textAt(words, next).startsWith("-") && textAt(words, next) !== "--") {

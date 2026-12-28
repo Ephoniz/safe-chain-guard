@@ -1,24 +1,15 @@
 /** Package managers started through Python, Node and other interpreters. */
-import { detectSubcommand, PYTHON_MODULE_MANAGERS } from "../tools.ts";
-import { hasPath, isPythonBinary, MANAGER_NAMES, normalizeExecutableName } from "./names.ts";
+import { ALL_PACKAGE_MANAGERS, detectSubcommand, PYTHON_MODULE_MANAGERS } from "../tools.ts";
+import { codeRunsInstall } from "./code.ts";
+import { hasPath, isPythonBinary, normalizeExecutableName } from "./names.ts";
 import type { ProgramCall } from "./program-call.ts";
 import { INTERPRETERS, set } from "./programs.ts";
-
-const INSTALL_WORDS = "install|i|add|ci|exec|x|dlx|update|upgrade|download|sync|create|run";
-/** `npm install` inside source code, also as `'npm', ['install'`. */
-const CODE_RUNS_INSTALL = new RegExp(
-  [
-    String.raw`(?:^|[^\w-])(?:${MANAGER_NAMES})["'\s,\[\](]{1,12}`,
-    String.raw`(?:-[\w-]{1,30}["'\s,]{1,12}){0,4}`, // options, such as `-g`
-    String.raw`(?:${INSTALL_WORDS})(?![\w-])`,
-  ].join(""),
-  "i",
-);
+import type { WorkBudget } from "./work-budget.ts";
 
 /** `python -c "os.system('npm install x')"`: the code runs an install that no shim sees. */
 export function runsInstallFromCode({ name, argTexts, segment }: ProgramCall): boolean {
   if (!INTERPRETERS.has(name) && !isPythonBinary(name) && name !== "bun") return false;
-  return [...segment.stdin, ...inlineCode(name, argTexts)].some((code) => CODE_RUNS_INSTALL.test(code));
+  return [...segment.stdin, ...inlineCode(name, argTexts)].some(codeRunsInstall);
 }
 
 function codeOption(interpreter: string): RegExp {
@@ -71,15 +62,22 @@ export function isManagerScript(script: string, args: string[]): boolean {
   return hasPath(script) && PYTHON_MODULE_MANAGERS.has(tool) && detectSubcommand(tool, args) !== null;
 }
 
-const ENTRY_POINT =
-  /(?:^|[\\/])(?:npm-cli|npx-cli|pnpm|pnpx|yarn(?:pkg)?|yarn-[\w.-]+|corepack|npm|npx)(?:\.c?m?js)?$/i;
 const NODE_OPTIONS_WITH_VALUE = set("-r --require --import --loader -C --conditions --env-file");
 
+function isManagerFile(text: string, tool: string): boolean {
+  const isManager = ALL_PACKAGE_MANAGERS.has(tool) || tool === "corepack";
+  return isManager && (hasPath(text) || /\.[cm]?js$/i.test(text));
+}
+
 /** `node /usr/lib/npm-cli.js install x`: the package manager without its shim. */
-export function findNodeEntryPoint(args: string[]): { tool: string; reason: string } | null {
+export function findNodeEntryPoint(
+  args: string[],
+  budget: WorkBudget,
+): { tool: string; reason: string } | null {
   for (const [at, arg] of args.entries()) {
     const tool = normalizeExecutableName(arg);
-    if (ENTRY_POINT.test(arg) && (hasPath(arg) || /\.[cm]?js$/i.test(arg))) {
+    if (isManagerFile(arg, tool)) {
+      budget.spendOnSubcommand(args.length - at);
       const reason = `Invoking '${arg}' directly via Node bypasses Safe Chain shims.`;
       if (tool === "corepack") return { tool: "npm", reason };
       if (detectSubcommand(tool, args.slice(at + 1))) return { tool, reason };

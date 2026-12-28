@@ -1,82 +1,55 @@
-/** The hooks in the settings of each agent. */
-import fs from "node:fs";
-import { CLAUDE_SHELL_TOOLS, getConfigPath, isGuardHookCommand } from "../installer.ts";
+/** The hooks of the guard that are in the settings of each agent. */
+import { AGENTS, getConfigPath } from "../installer/agents.ts";
+import type { Settings } from "../installer/settings-file.ts";
+import { readSettings } from "../installer/settings-file.ts";
+import type { InstalledHook } from "../installer/settings-format.ts";
+import { SETTINGS_FORMATS } from "../installer/settings-format.ts";
 import type { DoctorCheckResult, HarnessKind } from "../types.ts";
 
-/** These files belong to the agents and their users, so nothing in them is certain. */
-interface AgentSettings {
-  hooks?: { PreToolUse?: unknown };
-  "safe-chain-guard"?: { enabled?: unknown; PreToolUse?: unknown };
+export interface AgentHooks {
+  harness: HarnessKind;
+  /** Empty when the guard is not installed for this agent, or its settings cannot be read. */
+  hooks: InstalledHook[];
+  /** Something in the settings that stops every hook. */
+  problem: DoctorCheckResult | null;
 }
 
-interface HookGroup {
-  matcher?: unknown;
-  hooks?: unknown;
-}
-
-interface Hook {
-  command?: unknown;
-}
-
-function readSettings(harness: HarnessKind, homeDir: string): AgentSettings {
-  return JSON.parse(fs.readFileSync(getConfigPath(harness, homeDir), "utf8")) as AgentSettings;
-}
-
-function asList<T>(value: unknown): T[] {
-  return Array.isArray(value) ? (value as T[]) : [];
-}
-
-function antigravityHookCommand(settings: AgentSettings): string | null {
-  const entry = settings["safe-chain-guard"];
-  if (entry?.enabled === false) return null;
-  const [group] = asList<HookGroup | undefined>(entry?.PreToolUse);
-  const [hook] = asList<Hook | undefined>(group?.hooks);
-  return typeof hook?.command === "string" ? hook.command : null;
-}
-
-function firstGuardHookCommand(settings: AgentSettings): string | null {
-  for (const group of asList<HookGroup>(settings.hooks?.PreToolUse)) {
-    for (const hook of asList<Hook>(group.hooks)) {
-      if (isGuardHookCommand(hook.command)) return hook.command;
-    }
-  }
+/** The setting that turns off every hook of this agent, when it is there. */
+function findOffSwitch(harness: HarnessKind, settings: Settings): string | null {
+  const ownEntry = settings["safe-chain-guard"] as { enabled?: unknown } | null | undefined;
+  if (harness === "claude" && settings.disableAllHooks === true) return '"disableAllHooks": true';
+  if (harness === "antigravity" && ownEntry?.enabled === false) return '"enabled": false';
   return null;
 }
 
-/** The command that `install` wrote for this agent. Null when there is none, or the file is broken. */
-export function installedHookCommand(harness: HarnessKind, homeDir: string): string | null {
+export function readAgentHooks(harness: HarnessKind, homeDir: string): AgentHooks {
+  const file = getConfigPath(harness, homeDir);
+  const failure = { name: `${AGENTS[harness].label} settings`, status: "fail" } as const;
+  let settings: Settings;
   try {
-    const settings = readSettings(harness, homeDir);
-    return harness === "antigravity" ? antigravityHookCommand(settings) : firstGuardHookCommand(settings);
-  } catch {
-    return null;
+    settings = readSettings(file);
+  } catch (err) {
+    const problem: DoctorCheckResult = {
+      ...failure,
+      summary: `Could not read ${file}: ${(err as Error).message}`,
+      detail: "Most likely the agent cannot read it either, and then no hook in it runs.",
+      remediation: "Correct the file, then run 'safe-chain-guard doctor' again.",
+    };
+    return { harness, hooks: [], problem };
   }
-}
 
-/** Shell tools of Claude Code that the installed matchers miss (e.g. PowerShell on v0.1.0 installs). */
-export function findUncoveredClaudeTools(homeDir: string): string[] {
-  let groups: (HookGroup | null)[];
-  try {
-    groups = asList(readSettings("claude", homeDir).hooks?.PreToolUse);
-  } catch {
-    return [];
-  }
-  const guardGroups = groups.filter((group) =>
-    asList<Hook | null>(group?.hooks).some((hook) => isGuardHookCommand(hook?.command)),
-  );
-  if (guardGroups.length === 0) return [];
-  const covered = guardGroups.flatMap((group) => String(group?.matcher ?? "").split("|"));
-  return CLAUDE_SHELL_TOOLS.filter((tool) => !covered.some((name) => name.trim() === tool));
-}
-
-export function checkClaudeToolCoverage(homeDir: string): DoctorCheckResult | null {
-  const uncovered = findUncoveredClaudeTools(homeDir);
-  if (uncovered.length === 0) return null;
-  return {
-    name: "Claude Code shell tool coverage",
-    status: "fail",
-    summary: `Hook does not run for: ${uncovered.join(", ")}`,
-    detail: "Package installs through these tools skip safe-chain-guard entirely.",
-    remediation: "Re-run 'safe-chain-guard install --claude' to update the hook matcher.",
+  const hooks = SETTINGS_FORMATS[harness].installed(settings);
+  const offSwitch = findOffSwitch(harness, settings);
+  if (hooks.length === 0 || !offSwitch) return { harness, hooks, problem: null };
+  const problem: DoctorCheckResult = {
+    ...failure,
+    summary: `Hooks are turned off by ${offSwitch} in ${file}`,
+    detail:
+      harness === "claude"
+        ? "Only this file was checked: the settings of a project can turn hooks on again there, " +
+          "and managed settings are separate."
+        : undefined,
+    remediation: "Remove that setting, then run 'safe-chain-guard doctor' again.",
   };
+  return { harness, hooks, problem };
 }

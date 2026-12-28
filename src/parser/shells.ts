@@ -30,17 +30,23 @@ const NO_SCRIPT: ShellScript = {
 
 export function findShell(name: string, args: Word[]): NestedShell | null {
   if (name === "busybox") {
-    return POSIX_SHELLS.has(args[0]?.text ?? "") ? { dialect: "bash", args: args.slice(1) } : null;
+    // `busybox busybox sh` is `busybox sh`
+    const at = args.findIndex((arg) => arg.text !== "busybox");
+    return POSIX_SHELLS.has(args[at]?.text ?? "") ? { dialect: "bash", args: args.slice(at + 1) } : null;
   }
   if (POSIX_SHELLS.has(name)) return { dialect: "bash", args };
   if (POWERSHELLS.has(name)) return { dialect: "powershell", args };
   return name === "cmd" ? { dialect: "cmd", args } : null;
 }
 
+const SCRIPT_READERS: Record<Dialect, (args: string[]) => ShellScript> = {
+  bash: readPosixScript,
+  powershell: readPowershellScript,
+  cmd: readCmdScript,
+};
+
 export function readShellScript({ dialect, args }: NestedShell): ShellScript {
-  const texts = args.map((arg) => arg.text);
-  if (dialect === "bash") return readPosixScript(texts);
-  return dialect === "powershell" ? readPowershellScript(texts) : readCmdScript(texts);
+  return SCRIPT_READERS[dialect](args.map((arg) => arg.text));
 }
 
 const POSIX_OPTIONS_WITH_VALUE = set("-o -O +o +O --rcfile --init-file");
@@ -105,8 +111,9 @@ function readPowershellScript(args: string[]): ShellScript {
 
 /** What one argument says, with the value attached to it: `-Command:ls`. */
 function readPowershellArgument(arg: string): { meaning: PowershellMeaning; value?: string } {
-  // PowerShell also takes `/` and the long dashes before an option
-  const [option = "", value] = arg.replace(/^[/\u2013\u2014\u2015]/, "-").split(/:(.*)/s);
+  // PowerShell also takes `/` and the long dashes before an option. `/tmp/x.ps1` is a path
+  const isPath = /^\/[^:]*[/.]/.test(arg);
+  const [option = "", value] = (isPath ? arg : arg.replace(/^[/\u2013\u2014\u2015]/, "-")).split(/:(.*)/s);
   const flag = option.toLowerCase();
   if (!flag.startsWith("-")) return { meaning: /\.ps1$/i.test(arg) ? "file" : "script" };
   const [, , meaning] =

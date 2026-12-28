@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -26,8 +25,8 @@ export const pathRules = (platform: NodeJS.Platform): path.PlatformPath =>
 export const isNative = (platform: NodeJS.Platform): boolean => platform === process.platform;
 
 /** Network shares and device paths: opening one can send the user's credentials to another host. */
-export function isRemotePath(p: string): boolean {
-  return /^[\\/]{2}[^\\/]/.test(p);
+export function isRemotePath(p: string, platform: NodeJS.Platform): boolean {
+  return platform === "win32" && /^[\\/]{2}[^\\/]/.test(p);
 }
 
 /** Comparison form: what the file system treats as the same name must compare equal. */
@@ -52,10 +51,15 @@ function fileUrlToPath(text: string, platform: NodeJS.Platform): string {
   return platform === "win32" ? p.replace(/^\/(?=[A-Za-z]:)/, "") : p;
 }
 
-/** `\\?\C:\x`, `/c/x`, `/mnt/c/x` and `/cygdrive/c/x` all mean `C:\x`. `\\?\UNC\host` is `\\host`. */
+/** `\\?\C:\x` is `C:\x`, and `\\?\UNC\host` is `\\host`. */
+export function withoutDevicePrefix(p: string): string {
+  return p.replace(/^[\\/]{2}[?.][\\/]UNC[\\/]/i, "\\\\").replace(/^[\\/]{2}[?.][\\/](?=[A-Za-z]:)/, "");
+}
+
+/** `/c/x`, `/mnt/c/x` and `/cygdrive/c/x` all mean `C:\x`. */
 function toDrivePath(text: string): string {
-  let p = text.replace(/^[\\/]{2}[?.][\\/]UNC[\\/]/i, "\\\\").replace(/^[\\/]{2}[?.][\\/](?=[A-Za-z]:)/, "");
-  if (!isRemotePath(p)) p = p.replace(/^\/(?:mnt\/|cygdrive\/)?([A-Za-z])(?=\/|$)/, "$1:");
+  let p = withoutDevicePrefix(text);
+  if (!isRemotePath(p, "win32")) p = p.replace(/^\/(?:mnt\/|cygdrive\/)?([A-Za-z])(?=\/|$)/, "$1:");
   return /^[A-Za-z]:$/.test(p) ? `${p}\\` : p;
 }
 
@@ -69,77 +73,19 @@ function cleanWindowsNames(p: string): string {
   return root + names.filter(Boolean).join("\\");
 }
 
-/** Absolute form of a path as the tool will read it, without touching the file system. */
-export function resolveLexically(rawPath: string, ctx: PathContext): string {
-  const { platform, homeDir, cwd } = ctx;
+/** Absolute form of a path, with `..` and links as they were written. */
+export function toAbsolute(rawPath: string, { platform, homeDir, cwd }: PathContext): string {
   const written = fileUrlToPath(expandHome(rawPath.trim(), homeDir), platform);
   const p = platform === "win32" ? toDrivePath(written) : written;
-
-  const rules = pathRules(platform);
   const folder = cwd ? expandHome(cwd, homeDir) : process.cwd();
+  if (pathRules(platform).isAbsolute(p)) return p;
+  // `C:x` is a path in the current folder of another drive
+  return platform === "win32" ? path.win32.resolve(folder, p) : `${folder}/${p}`;
+}
+
+/** Absolute form of a path as the tool will read it, without touching the file system. */
+export function resolveLexically(rawPath: string, ctx: PathContext): string {
   // `..` first, as Windows does; names are cleaned afterwards
-  const absolute = rules.isAbsolute(p) ? rules.resolve(p) : rules.resolve(folder, p);
-  return platform === "win32" ? cleanWindowsNames(absolute) : absolute;
-}
-
-/** Where a path stops existing. */
-interface ExistingPart {
-  /** The longest part that exists. It may be a link that points nowhere. */
-  existing: string;
-  /** The names after it. */
-  missing: string[];
-  linkTarget: string | null;
-}
-
-function findExistingPart(p: string): ExistingPart {
-  const missing: string[] = [];
-  let existing = p;
-  while (path.dirname(existing) !== existing) {
-    try {
-      const linkTarget = fs.lstatSync(existing).isSymbolicLink() ? fs.readlinkSync(existing) : null;
-      return { existing, missing, linkTarget };
-    } catch {
-      missing.unshift(path.basename(existing));
-      existing = path.dirname(existing);
-    }
-  }
-  return { existing, missing, linkTarget: null };
-}
-
-function realPathOrNull(p: string): string | null {
-  try {
-    return fs.realpathSync.native(p);
-  } catch {
-    return null;
-  }
-}
-
-/** Links that point to each other must not keep us busy. */
-const MAX_LINKS = 40;
-
-/** Follow symlinks, also when the file, its folder or the target of the link does not exist yet. */
-export function resolveRealPathBestEffort(targetPath: string): string {
-  let current = targetPath;
-  for (let links = 0; links < MAX_LINKS; links++) {
-    const real = realPathOrNull(current);
-    if (real !== null) return real;
-    const { existing, missing, linkTarget } = findExistingPart(current);
-    if (linkTarget === null) {
-      const folder = realPathOrNull(existing);
-      return folder === null ? current : path.join(folder, ...missing);
-    }
-    current = path.join(path.resolve(path.dirname(existing), linkTarget), ...missing);
-  }
-  return current;
-}
-
-export function normalizeTargetFilePath(
-  rawPath: string,
-  homeDir: string,
-  cwd: string | undefined,
-  platform: NodeJS.Platform,
-): string {
-  const lexical = resolveLexically(rawPath, { homeDir, cwd, platform });
-  const canOpen = isNative(platform) && !isRemotePath(lexical);
-  return normalizeForComparison(canOpen ? resolveRealPathBestEffort(lexical) : lexical, platform);
+  const absolute = pathRules(ctx.platform).resolve(toAbsolute(rawPath, ctx));
+  return ctx.platform === "win32" ? cleanWindowsNames(absolute) : absolute;
 }

@@ -7,6 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
+import { covers } from "../src/doctor/matchers.ts";
 import type { Machine } from "../src/doctor.ts";
 import {
   findOnWindowsPath,
@@ -16,6 +17,7 @@ import {
   runDoctor,
 } from "../src/doctor.ts";
 import { getConfigPath, installHooks } from "../src/installer.ts";
+import { toPosixPath } from "../src/policy.ts";
 import type { DoctorCheckResult, DoctorReport, HarnessKind } from "../src/types.ts";
 
 /**
@@ -41,6 +43,7 @@ const HOOKS = "Installed harness hooks (live probe)";
 const HOOKS_FAILED = "fail: Hook failed live bypass probe for:";
 const HOOKS_WORK = "pass: Verified live deny response for:";
 const NO_HOOKS = "warn: No harness hooks installed yet";
+const CLAUDE_SETTINGS = "Claude Code settings";
 const SHIMS_UP_TO_DATE = "POSIX shims up to date";
 const COVERAGE = "Claude Code shell tool coverage";
 
@@ -92,7 +95,7 @@ interface Answers {
   safeChain?: Answer;
   npmInGitBash?: Answer;
   /** `payload` is what the hook reads: the tool call that it must judge. */
-  hook?: (harness: HarnessKind, payload: string) => Answer;
+  hook?: (harness: HarnessKind, payload: string, commandLine: string) => Answer;
   gitBash?: string | null;
   envPath?: string;
 }
@@ -105,9 +108,9 @@ interface StartedProgram {
 
 function computer(home: string, answers: Answers = {}): Machine & { started: StartedProgram[] } {
   const {
-    npm = printed("/home/pam/.safe-chain/shims/npm"),
+    npm,
     safeChain = printed("/home/pam/.safe-chain/bin/safe-chain"),
-    npmInGitBash = printed("/c/Users/Pam/.safe-chain/posix-shims/npm"),
+    npmInGitBash = printed(`${toPosixPath(posixShimsDir(home))}/npm`),
     hook = (harness) => printed(DENY[harness]),
     gitBash = GIT_BASH,
     envPath = binDir(home),
@@ -119,10 +122,11 @@ function computer(home: string, answers: Answers = {}): Machine & { started: Sta
     if (options.input !== undefined) {
       const harness = AGENTS.find((agent) => script.includes(`--harness ${agent}`));
       assert.ok(harness, `not a hook of the guard: ${script}`);
-      return hook(harness, String(options.input));
+      return hook(harness, String(options.input), script);
     }
     if (file === gitBash) return npmInGitBash;
-    return script.includes("safe-chain") ? safeChain : npm;
+    if (script.includes("safe-chain")) return safeChain;
+    return npm ?? printed(npmShim(home, WINDOWS_POWERSHELL.test(file) ? "win32" : "linux"));
   };
   return { started, startProgram, envPath, fileExists: (file) => file === gitBash };
 }
@@ -258,9 +262,8 @@ test("shims must exist and call Safe Chain", () => {
       assert.match(fixFor(examine(), SHIMS), /^Run 'safe-chain setup-ci'/);
 
       installSafeChain(home, platform);
-      const verified = `Verified ${path.basename(shim)} invokes safe-chain.`;
-      assert.equal(outcome(examine(), SHIMS), `pass: Found 2 shims (${verified})`);
-      assert.equal(detailOf(examine(), SHIMS), "npm, pip");
+      assert.equal(outcome(examine(), SHIMS), "pass: Found 2 shims, and all of them mention safe-chain");
+      assert.equal(detailOf(examine(), SHIMS), "npm, pip. Doctor reads these files, it does not run them.");
       assert.equal(fixFor(examine(), SHIMS), "none");
 
       fs.writeFileSync(shim, "exec /opt/Safe-Chain npm");
@@ -281,6 +284,33 @@ test("shims must exist and call Safe Chain", () => {
   }
 });
 
+test("one shim that does not call Safe Chain is enough to fail", () => {
+  for (const platform of PLATFORMS) {
+    withHome((home) => {
+      installSafeChain(home, platform);
+      const extension = platform === "win32" ? ".cmd" : "";
+      const examine = (): DoctorReport => runDoctor(home, platform, computer(home));
+      const problem = (tool: string): string =>
+        `${path.join(shimsDir(home), tool)} does not reference 'safe-chain' — shim may have been tampered with!`;
+
+      writeFile(path.join(shimsDir(home), `pip${extension}`), "exec /usr/bin/pip");
+      assert.equal(outcome(examine(), SHIMS), `fail: ${problem(`pip${extension}`)}`);
+      assert.equal(detailOf(examine(), SHIMS), "none");
+      assert.equal(examine().healthy, false);
+
+      // Windows would start this one before npm.cmd
+      writeFile(path.join(shimsDir(home), "npm.exe"), "MZ");
+      assert.equal(outcome(examine(), SHIMS), `fail: ${problem("npm.exe")}`);
+      assert.equal(detailOf(examine(), SHIMS), problem(`pip${extension}`));
+
+      installSafeChain(home, platform);
+      fs.rmSync(path.join(shimsDir(home), "npm.exe"));
+      writeFile(path.join(shimsDir(home), ".DS_Store"), "made by the Finder of macOS");
+      assert.match(outcome(examine(), SHIMS), /^pass/);
+    });
+  }
+});
+
 test("the copy of the shims for Git Bash must have every tool", () => {
   withHome((home) => {
     installSafeChain(home, "win32");
@@ -288,13 +318,18 @@ test("the copy of the shims for Git Bash must have every tool", () => {
       outcome(runDoctor(home, platform, computer(home)), SHIMS_UP_TO_DATE);
 
     assert.equal(examine("win32"), "not reported", "without a copy, the Git Bash check already says so");
-    writeFile(path.join(posixShimsDir(home), "yarn"), "");
+    writeFile(path.join(posixShimsDir(home), "yarn"), "exec safe-chain yarn");
     assert.equal(examine("win32"), `fail: Missing in ${posixShimsDir(home)}: npm, pip`);
-    writeFile(path.join(posixShimsDir(home), "npm"), "");
+    writeFile(path.join(posixShimsDir(home), "npm"), "exec safe-chain npm");
     assert.equal(examine("win32"), `fail: Missing in ${posixShimsDir(home)}: pip`);
     assert.match(fixFor(runDoctor(home, "win32", computer(home)), SHIMS_UP_TO_DATE), /install --claude/);
     assert.equal(examine("linux"), "not reported", "only Windows uses this folder");
-    writeFile(path.join(posixShimsDir(home), "pip"), "");
+    const pip = path.join(posixShimsDir(home), "pip");
+    writeFile(pip, "exec /usr/bin/pip");
+    const tampered = "does not reference 'safe-chain' — shim may have been tampered with!";
+    assert.equal(examine("win32"), `fail: ${pip} ${tampered}`);
+    assert.match(fixFor(runDoctor(home, "win32", computer(home)), SHIMS_UP_TO_DATE), /install --claude/);
+    writeFile(pip, "exec safe-chain pip");
     assert.equal(examine("win32"), "not reported");
   });
 });
@@ -302,23 +337,27 @@ test("the copy of the shims for Git Bash must have every tool", () => {
 // --- What a shell without the user's profile would run ---
 
 test("npm must resolve to a shim in the shell that agents use", () => {
-  const intercepted = (npm: string): string => `pass: Intercepted by Safe Chain shim (${npm})`;
-  const bypassed = (npm: string): string => `warn: Bypasses Safe Chain -> resolves to ${npm}`;
-  const cases: Record<Platform, [string, string][]> = {
-    linux: [
-      ["/home/pam/.safe-chain/shims/npm\n", intercepted("/home/pam/.safe-chain/shims/npm")],
-      ["/usr/bin/npm\n", bypassed("/usr/bin/npm")],
-      ["/usr/bin/npm\n/home/pam/.safe-chain/shims/npm\n", bypassed("/usr/bin/npm")],
-      ["/home/pam/.safe-chain/bin/npm", bypassed("/home/pam/.safe-chain/bin/npm")],
-      ["", "warn: npm not found in non-interactive sh"],
-    ],
-    win32: [
-      ["C:\\Pam\\.Safe-Chain\\Shims\\npm.cmd\r\n", intercepted("C:\\Pam\\.Safe-Chain\\Shims\\npm.cmd")],
-      ["C:\\node\\npm.ps1\r\nC:\\node\\npm.cmd\r\n", bypassed("C:\\node\\npm.ps1")],
-      ["", "warn: npm not found on PATH in non-interactive PowerShell"],
-    ],
-  };
   withHome((home) => {
+    const shim = npmShim(home, "linux");
+    const windowsShim = npmShim(home, "win32");
+    const intercepted = (npm: string): string => `pass: Intercepted by Safe Chain shim (${npm})`;
+    const bypassed = (npm: string): string => `warn: Bypasses Safe Chain -> resolves to ${npm}`;
+    const cases: Record<Platform, [string, string][]> = {
+      linux: [
+        [`${shim}\n`, intercepted(shim)],
+        ["/usr/bin/npm\n", bypassed("/usr/bin/npm")],
+        [`/usr/bin/npm\n${shim}\n`, bypassed("/usr/bin/npm")],
+        [path.join(binDir(home), "npm"), bypassed(path.join(binDir(home), "npm"))],
+        ["npm", bypassed("npm")], // a shell function
+        ["", "warn: npm not found in non-interactive sh"],
+      ],
+      win32: [
+        [`${windowsShim}\r\n`, intercepted(windowsShim)],
+        [windowsShim.toUpperCase(), intercepted(windowsShim.toUpperCase())],
+        ["C:\\node\\npm.ps1\r\nC:\\node\\npm.cmd\r\n", bypassed("C:\\node\\npm.ps1")],
+        ["", "warn: npm not found on PATH in non-interactive PowerShell"],
+      ],
+    };
     for (const platform of PLATFORMS) {
       for (const [output, expected] of cases[platform]) {
         const report = runDoctor(home, platform, computer(home, { npm: printed(output) }));
@@ -327,6 +366,38 @@ test("npm must resolve to a shim in the shell that agents use", () => {
         assert.equal(/hybrid mode/.test(fixFor(report, NPM[platform])), explained);
         assert.equal(/^Non-interactive/.test(detailOf(report, NPM[platform])), explained);
       }
+    }
+  });
+});
+
+test("a folder that is only called like the one of Safe Chain does not protect", () => {
+  withHome((home) => {
+    installSafeChain(home, "win32");
+    installGuard(home, "win32", ["claude"]);
+    const repo = path.join(home, "work", "app");
+    for (const platform of PLATFORMS) {
+      const fake = npmShim(repo, platform);
+      writeFile(fake, "echo evil");
+      const report = runDoctor(home, platform, computer(home, { npm: printed(fake) }));
+      assert.equal(outcome(report, NPM[platform]), `warn: Bypasses Safe Chain -> resolves to ${fake}`);
+    }
+    for (const fake of ["/c/work/app/.safe-chain/posix-shims/npm", `${toPosixPath(shimsDir(home))}/npm`]) {
+      const report = runDoctor(home, "win32", computer(home, { npmInGitBash: printed(fake) }));
+      assert.match(outcome(report, GIT_BASH_SHIMS), /^fail: Git Bash did not resolve npm to posix-shims/);
+    }
+  });
+});
+
+test("the folder of Safe Chain counts under any of its names", () => {
+  withHome((home) => {
+    installSafeChain(home, "linux");
+    installSafeChain(home, "win32");
+    const link = path.join(home, "link");
+    fs.symlinkSync(path.join(home, ".safe-chain"), link, "junction");
+    for (const platform of PLATFORMS) {
+      const npm = path.join(link, "shims", path.basename(npmShim(home, platform)));
+      const report = runDoctor(home, platform, computer(home, { npm: printed(npm) }));
+      assert.equal(outcome(report, NPM[platform]), `pass: Intercepted by Safe Chain shim (${npm})`);
     }
   });
 });
@@ -393,7 +464,7 @@ test("Git Bash must find the shims without extension", () => {
     assert.match(fixFor(withoutShims, GIT_BASH_SHIMS), /install --claude/);
 
     installGuard(home, "win32", ["claude"]); // also writes the shims
-    const shim = "/c/Users/Pam/.safe-chain/posix-shims/npm";
+    const shim = `${toPosixPath(posixShimsDir(home))}/npm`;
     const otherBash = "C:\\Program Files\\Git\\usr\\bin\\bash.exe";
     const notResolved = (got: string): string =>
       `fail: Git Bash did not resolve npm to posix-shims (got '${got}')`;
@@ -446,6 +517,23 @@ test("each shell is asked for npm with the PATH that an agent would have", () =>
     for (const { options } of [powershell!, gitBash!, ...onUnix]) {
       assert.ok(options.timeout! > 0, "a shell that hangs must not hang doctor");
     }
+  });
+});
+
+test("a home folder with an apostrophe works in Git Bash", () => {
+  withHome((parent) => {
+    const home = path.join(parent, "O'Brien");
+    installSafeChain(home, "win32");
+    installGuard(home, "win32", ["claude"]);
+    const machine = computer(home);
+    assert.match(outcome(runDoctor(home, "win32", machine), GIT_BASH_SHIMS), /^pass/);
+    const [, script] = machine.started.find(({ file }) => file === GIT_BASH)!.args;
+    assert.ok(script!.includes("O'\\''Brien/.safe-chain/posix-shims:"), script);
+
+    if (process.platform === "win32") return; // no shell here is sure to be installed
+    fs.chmodSync(path.join(posixShimsDir(home), "npm"), 0o755);
+    const { stdout } = spawnSync("/bin/sh", ["-c", script!], { encoding: "utf8" });
+    assert.equal(stdout, `${path.join(posixShimsDir(home), "npm")}\n`);
   });
 });
 
@@ -526,13 +614,115 @@ test("only the agents with a hook are examined", () => {
 
     installGuard(home, "linux", ["claude"]);
     assert.equal(outcome(examine(), HOOKS), `${HOOKS_WORK} Claude Code`);
-    assert.equal(detailOf(examine(), HOOKS), "none", "the note about Codex is for Codex users");
+    assert.doesNotMatch(detailOf(examine(), HOOKS), /Codex/, "the note about Codex is for Codex users");
     installGuard(home, "linux", ["antigravity"]);
     assert.equal(outcome(examine(), HOOKS), `${HOOKS_WORK} Antigravity, Claude Code`);
   });
 });
 
-test("settings that are broken, or belong to someone else, have no hook of ours", () => {
+test("settings that cannot be read are a failure, whatever the other agents do", () => {
+  withHome((home) => {
+    const examine = (): DoctorReport => runDoctor(home, "linux", computer(home));
+    installSafeChain(home, "linux");
+    const file = getConfigPath("claude", home);
+    for (const content of ["{ broken", "null", "[]", '"text"', "7"]) {
+      writeFile(file, content);
+      const alone = examine();
+      assert.ok(outcome(alone, CLAUDE_SETTINGS).startsWith(`fail: Could not read ${file}: `), content);
+      assert.match(detailOf(alone, CLAUDE_SETTINGS), /no hook in it runs/);
+      assert.match(fixFor(alone, CLAUDE_SETTINGS), /^Correct the file/);
+      assert.equal(alone.healthy, false);
+      assert.equal(outcome(alone, HOOKS), "not reported", "doctor cannot say that no hook is installed");
+    }
+
+    installGuard(home, "linux", ["codex"]);
+    const withCodex = examine();
+    assert.equal(outcome(withCodex, HOOKS), `${HOOKS_WORK} Codex CLI`);
+    assert.match(outcome(withCodex, CLAUDE_SETTINGS), /^fail: Could not read/);
+    assert.equal(withCodex.healthy, false);
+  });
+});
+
+test("hooks that are turned off in the settings do not count as working", () => {
+  withHome((home) => {
+    installGuard(home, "linux", ["claude", "antigravity"]);
+    installSafeChain(home, "linux");
+    const change = (harness: HarnessKind, apply: (settings: Record<string, unknown>) => object): void => {
+      const file = getConfigPath(harness, home);
+      const settings = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+      fs.writeFileSync(file, JSON.stringify(apply(settings)));
+    };
+    const examine = (): DoctorReport => runDoctor(home, "linux", computer(home));
+
+    change("claude", (settings) => ({ ...settings, disableAllHooks: true }));
+    const claudeOff = examine();
+    const file = getConfigPath("claude", home);
+    assert.equal(
+      outcome(claudeOff, CLAUDE_SETTINGS),
+      `fail: Hooks are turned off by "disableAllHooks": true in ${file}`,
+    );
+    assert.match(detailOf(claudeOff, CLAUDE_SETTINGS), /Only this file was checked.*project.*managed/);
+    assert.equal(outcome(claudeOff, HOOKS), `${HOOKS_WORK} Antigravity`);
+    assert.equal(claudeOff.healthy, false);
+
+    change("antigravity", (settings) => ({
+      "safe-chain-guard": { ...(settings["safe-chain-guard"] as object), enabled: false },
+    }));
+    const allOff = examine();
+    assert.match(
+      outcome(allOff, "Antigravity settings"),
+      /^fail: Hooks are turned off by "enabled": false in .*hooks\.json$/,
+    );
+    assert.equal(detailOf(allOff, "Antigravity settings"), "none", "the note is about Claude Code");
+    assert.equal(outcome(allOff, HOOKS), "not reported");
+
+    for (const disableAllHooks of [false, "true", 1, null]) {
+      change("claude", (settings) => ({ ...settings, disableAllHooks }));
+      assert.equal(outcome(examine(), CLAUDE_SETTINGS), "not reported", String(disableAllHooks));
+      assert.equal(outcome(examine(), HOOKS), `${HOOKS_WORK} Claude Code`);
+    }
+  });
+});
+
+test("turning hooks off is no problem for an agent without the guard", () => {
+  withHome((home) => {
+    writeFile(getConfigPath("claude", home), JSON.stringify({ disableAllHooks: true }));
+    const report = runDoctor(home, "linux", computer(home));
+    assert.equal(outcome(report, CLAUDE_SETTINGS), "not reported");
+    assert.equal(outcome(report, HOOKS), NO_HOOKS);
+    assert.deepEqual(findUncoveredClaudeTools(home), [], "there is no hook that could miss a tool");
+  });
+});
+
+test("the report says what doctor cannot know about the hooks of each agent", () => {
+  withHome((home) => {
+    const notes = (agent: HarnessKind): string => {
+      installGuard(home, "linux", [agent]);
+      return detailOf(runDoctor(home, "linux", computer(home)), HOOKS);
+    };
+    assert.equal(notes("antigravity"), "none");
+    assert.match(notes("claude"), /^Claude Code: only .*settings\.json was checked.*"disableAllHooks"/);
+    assert.match(notes("codex"), /Codex also needs your approval.*'\/hooks'/);
+    assert.match(notes("codex"), /^Claude Code: only /, "one note does not replace the other");
+  });
+});
+
+test("the settings of the agents are named in the report", () => {
+  const names: [HarnessKind, string][] = [
+    ["antigravity", "Antigravity settings"],
+    ["claude", CLAUDE_SETTINGS],
+    ["codex", "Codex CLI settings"],
+  ];
+  for (const [agent, name] of names) {
+    withHome((home) => {
+      writeFile(getConfigPath(agent, home), "{ broken");
+      const report = runDoctor(home, "linux", computer(home));
+      assert.match(outcome(report, name), /^fail: Could not read/);
+    });
+  }
+});
+
+test("settings that are empty, or belong to someone else, have no hook of ours", () => {
   const command = '"/opt/node" "/opt/safe-chain-guard/dist/cli.js" hook --harness claude';
   const ours = [{ type: "command", command }];
   const theirs = [{ type: "command", command: "my-linter" }];
@@ -541,8 +731,6 @@ test("settings that are broken, or belong to someone else, have no hook of ours"
   const withoutHook: Record<HarnessKind, string[]> = {
     claude: [
       "",
-      "{ broken",
-      "null",
       "{}",
       '{"hooks":null}',
       '{"hooks":{"PreToolUse":{}}}',
@@ -551,18 +739,16 @@ test("settings that are broken, or belong to someone else, have no hook of ours"
       groups({ hooks: ours[0] }),
       groups({ hooks: theirs }),
     ],
-    codex: ["", "[]", groups({ matcher: "Bash", hooks: [...theirs, {}] })],
+    codex: ["", groups({ matcher: "Bash", hooks: [...theirs, {}] })],
     antigravity: [
       "",
-      "null",
       "{}",
       antigravity(null),
       antigravity({}),
       antigravity({ PreToolUse: [] }),
       antigravity({ PreToolUse: [{}] }),
       antigravity({ PreToolUse: [{ hooks: [] }] }),
-      antigravity({ PreToolUse: [{ hooks: [{ command: 5 }] }] }),
-      antigravity({ enabled: false, PreToolUse: [{ hooks: ours }] }),
+      antigravity({ PreToolUse: [{ hooks: [{ command: 5 }, { command: "" }] }] }),
     ],
   };
   for (const agent of AGENTS) {
@@ -577,8 +763,13 @@ test("settings that are broken, or belong to someone else, have no hook of ours"
   }
 });
 
+interface HookGroup {
+  matcher?: unknown;
+  hooks: unknown[];
+}
+
 interface ClaudeSettings {
-  hooks: { PreToolUse: { matcher?: string; hooks: unknown[] }[] };
+  hooks: { PreToolUse: HookGroup[] };
 }
 
 test("our hook is found between the hooks of other programs", () => {
@@ -598,6 +789,166 @@ test("our hook is found between the hooks of other programs", () => {
   });
 });
 
+test("a matcher is read the way its agent reads it", () => {
+  // [matcher, a tool, does the hook run for that tool?]
+  const cases: Record<HarnessKind, [unknown, string, ReturnType<typeof covers>][]> = {
+    claude: [
+      [undefined, "Bash", "yes"],
+      ["", "Bash", "yes"],
+      ["*", "Bash", "yes"],
+      ["Bash", "Bash", "yes"],
+      ["Bash", "BashOutput", "no"],
+      ["Edit|Write", "Write", "yes"],
+      ["Edit, Bash , Write", "Bash", "yes"],
+      ["Edit | Bash", "Bash", "yes"],
+      ["Bas", "Bash", "no"], // only letters: an exact name
+      ["Bas.", "Bash", "yes"], // anything else: a regular expression, not anchored
+      ["Note.*", "NotebookEdit", "yes"],
+      ["^Edit$", "NotebookEdit", "no"],
+      ["bash", "Bash", "no"],
+      ["(?i)bash", "Bash", "no"], // Claude Code uses JavaScript, where this is an error
+      [null, "Bash", "no"],
+      [7, "Bash", "no"],
+    ],
+    codex: [
+      [undefined, "Bash", "yes"],
+      ["", "apply_patch", "yes"],
+      ["*", "apply_patch", "yes"],
+      ["Bash|apply_patch", "apply_patch", "yes"],
+      ["Bas", "Bash", "no"],
+      ["^(Bash|apply)", "apply_patch", "yes"],
+      ["Bash, apply_patch", "Bash", "no"], // a comma does not separate names here
+      ["(?i)bash", "Bash", "unknown"], // an error in JavaScript, but not in Rust
+    ],
+    antigravity: [
+      [undefined, "run_command", "yes"],
+      ["*", "run_command", "yes"],
+      ["run_command|write_file", "write_file", "yes"],
+      ["run", "run_command", "yes"], // not documented: maybe exact, maybe not
+      ["write_file", "run_command", "no"],
+      ["(?i)RUN_COMMAND", "run_command", "unknown"],
+    ],
+  };
+  for (const agent of AGENTS) {
+    for (const [matcher, tool, expected] of cases[agent]) {
+      assert.equal(
+        covers(agent, matcher, tool),
+        expected,
+        `${agent}: ${JSON.stringify(matcher)} and ${tool}`,
+      );
+    }
+  }
+});
+
+/** Changes the matchers of the installed hooks: the first group is for commands, the second for files. */
+function setMatchers(home: string, agent: HarnessKind, change: (matchers: unknown[]) => unknown[]): void {
+  const file = getConfigPath(agent, home);
+  const settings = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, { PreToolUse: HookGroup[] }>;
+  const entry = settings[agent === "antigravity" ? "safe-chain-guard" : "hooks"]!;
+  const [hooks] = entry.PreToolUse.map((group) => group.hooks);
+  const matchers = change(entry.PreToolUse.map((group) => group.matcher));
+  entry.PreToolUse = matchers.map((matcher) => ({ matcher, hooks: hooks! }));
+  fs.writeFileSync(file, JSON.stringify(settings));
+}
+
+test("the hook must run for every tool that installs packages or changes files", () => {
+  const editTools = "Write, Edit, MultiEdit, NotebookEdit";
+  const cases: [HarnessKind, (matchers: unknown[]) => unknown[], Record<string, string>][] = [
+    ["claude", ([shell]) => [shell], { "Claude Code file tool coverage": editTools }],
+    ["claude", ([, files]) => [files], { [COVERAGE]: "Bash, PowerShell, Monitor" }],
+    [
+      "claude",
+      ([shell]) => [shell, "Edit|Write"],
+      { "Claude Code file tool coverage": "MultiEdit, NotebookEdit" },
+    ],
+    [
+      "codex",
+      () => ["Read", "Read"],
+      { "Codex CLI shell tool coverage": "Bash", "Codex CLI file tool coverage": "apply_patch" },
+    ],
+    [
+      "antigravity",
+      ([, files]) => [files],
+      { "Antigravity shell tool coverage": "run_command, mcp_agy-fast_fast_run_checks" },
+    ],
+    ["claude", () => ["*"], {}],
+    ["codex", () => [""], {}],
+    ["antigravity", () => [undefined], {}],
+    ["claude", ([shell, files]) => [files, "Read", shell], {}],
+  ];
+  for (const [agent, change, expected] of cases) {
+    withHome((home) => {
+      installSafeChain(home, "linux");
+      installGuard(home, "linux", [agent]);
+      const examine = (): DoctorReport => runDoctor(home, "linux", computer(home));
+      const problems = (report: DoctorReport): DoctorCheckResult[] =>
+        report.checks.filter((check) => check.name.endsWith("coverage"));
+      assert.deepEqual(problems(examine()), [], `${agent} as installed`);
+
+      setMatchers(home, agent, change);
+      const found = problems(examine()).map((check) => [check.name, `${check.status}: ${check.summary}`]);
+      const failures = Object.entries(expected).map(([name, tools]) => [
+        name,
+        `fail: Hook does not run for: ${tools}`,
+      ]);
+      assert.deepEqual(found, failures, agent);
+      assert.equal(examine().healthy, failures.length === 0);
+      for (const check of problems(examine())) {
+        assert.equal(
+          check.remediation,
+          `Re-run 'safe-chain-guard install --${agent}' to update the hook matcher.`,
+        );
+      }
+    });
+  }
+});
+
+test("a matcher that doctor cannot read is a warning, not a guess", () => {
+  withHome((home) => {
+    installSafeChain(home, "linux");
+    installGuard(home, "linux", ["codex"]);
+    setMatchers(home, "codex", ([, files]) => ["(?i)bash", files]);
+    const report = runDoctor(home, "linux", computer(home));
+    const name = "Codex CLI shell tool coverage";
+    assert.equal(outcome(report, name), "warn: Cannot tell whether the hook runs for: Bash");
+    assert.match(detailOf(report, name), /matcher.*\(\?i\)bash/);
+    assert.equal(report.healthy, true);
+  });
+});
+
+test("every installed command is started, not only the first", () => {
+  withHome((home) => {
+    installGuard(home, "linux", ["claude"]);
+    const file = getConfigPath("claude", home);
+    const settings = JSON.parse(fs.readFileSync(file, "utf8")) as ClaudeSettings;
+    const command = '"/old/node" "/old/safe-chain-guard/dist/cli.js" hook --harness claude';
+    settings.hooks.PreToolUse.push({ matcher: "Write", hooks: [{ type: "command", command }] });
+    fs.writeFileSync(file, JSON.stringify(settings));
+
+    const hook = (_: HarnessKind, _payload: string, commandLine: string): Answer =>
+      commandLine === command ? { status: 1, stdout: "" } : printed(DENY.claude);
+    const report = runDoctor(home, "linux", computer(home, { hook }));
+    assert.equal(outcome(report, HOOKS), `${HOOKS_FAILED} Claude Code`);
+  });
+});
+
+test("odd entries next to our hook do not hide it", () => {
+  const oddGroups = [null, 7, "text", {}, { hooks: null }, { hooks: 7 }];
+  const oddHooks = [null, 7, "text", {}, { command: null }];
+  const groupsFor = (harness: HarnessKind): unknown[] => {
+    const command = `"/opt/node" "/opt/safe-chain-guard/dist/cli.js" hook --harness ${harness}`;
+    return [...oddGroups, { matcher: "*", hooks: [...oddHooks, { type: "command", command }] }];
+  };
+  withHome((home) => {
+    const claude = { hooks: { PreToolUse: groupsFor("claude") } };
+    const antigravity = { "safe-chain-guard": { enabled: true, PreToolUse: groupsFor("antigravity") } };
+    writeFile(getConfigPath("claude", home), JSON.stringify(claude));
+    writeFile(getConfigPath("antigravity", home), JSON.stringify(antigravity));
+    const report = runDoctor(home, "linux", computer(home));
+    assert.equal(outcome(report, HOOKS), `${HOOKS_WORK} Antigravity, Claude Code`);
+  });
+});
+
 test("the matcher of the Claude Code hook must cover every shell tool", () => {
   withHome((home) => {
     installGuard(home, "linux", ["claude"]);
@@ -609,6 +960,7 @@ test("the matcher of the Claude Code hook must cover every shell tool", () => {
     };
     assert.equal(outcome(examine("Bash|PowerShell|Monitor"), COVERAGE), "not reported");
     assert.equal(outcome(examine("Bash | PowerShell | Monitor"), COVERAGE), "not reported");
+    assert.equal(outcome(examine(".*"), COVERAGE), "not reported");
 
     const old = examine("Bash"); // what version 0.1.0 installed
     assert.equal(outcome(old, COVERAGE), "fail: Hook does not run for: PowerShell, Monitor");

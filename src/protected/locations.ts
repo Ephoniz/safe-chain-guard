@@ -1,60 +1,14 @@
-import {
-  isNative,
-  normalizeForComparison,
-  type PathContext,
-  pathRules,
-  resolveRealPathBestEffort,
-} from "./paths.ts";
+import { resolveRealPathBestEffort } from "./links.ts";
+import { PROJECT_FILE, PROTECTED_NAMES, type ProtectedKind } from "./names.ts";
+import { isNative, normalizeForComparison, type PathContext, pathRules } from "./paths.ts";
 
-/** The one list of protected files and folders, for edit tools, shell commands and redirections. */
-
-export type ProtectedKind = "safe-chain" | "hook-config" | "project-config" | "guard" | "node" | "remote";
+/** Where the protected files and folders of this user are, and whether a path reaches one of them. */
 
 export interface PathHit {
   kind: ProtectedKind;
   /** `inside`: the path is protected. `ancestor`: it is a folder that holds something protected. */
   relation: "inside" | "ancestor";
 }
-
-/** Files that configure hooks or package registries. Protected in every folder. */
-const PROJECT_FILES = [
-  ".agent/hooks.json",
-  ".agents/hooks.json",
-  "_agent/hooks.json",
-  "_agents/hooks.json",
-  ".codex/hooks.json",
-  ".codex/config.toml",
-  ".claude/settings.json",
-  ".claude/settings.local.json",
-  ".npmrc",
-  ".yarnrc",
-  ".yarnrc.yml",
-  "pip.conf",
-  "pip.ini",
-  ".pypirc",
-  "uv.toml",
-  "bunfig.toml",
-  "poetry.toml",
-  "pdm.toml",
-  ".pdm.toml",
-  ".aikido",
-];
-const PROJECT_FILE = new RegExp(
-  `(?:^|[\\\\/])(?:${PROJECT_FILES.join("|").replaceAll(".", "\\.").replaceAll("/", "[\\\\/]")})$`,
-  "i",
-);
-
-/** Used when a path holds a variable that cannot be resolved. */
-export const PROTECTED_FRAGMENT = new RegExp(
-  [
-    /\.safe-ch|\.aikido[\\/]/,
-    /\.claude[\\/]+settings|\.gemini[\\/]+config/,
-    /\.codex[\\/]+(?:hooks\.json|config\.toml)/,
-  ]
-    .map((part) => part.source)
-    .join("|"),
-  "i",
-);
 
 interface Location {
   /** In comparison form. */
@@ -75,7 +29,11 @@ function locate(p: string, kind: ProtectedKind, platform: NodeJS.Platform): Loca
   return [...names].map((name) => ({ path: name, kind }));
 }
 
-/** Finding the real names opens files, and one command can hold thousands of paths. */
+/**
+ * Kept for as long as the process runs, because one command can hold thousands of paths. The hook is a
+ * new process for each tool call, so it always sees links as they are now. A program that uses this
+ * package for longer keeps the places that it saw first.
+ */
 const knownLocations = new Map<string, Locations>();
 
 export function protectedLocations(ctx: PathContext): Locations {
@@ -85,22 +43,14 @@ export function protectedLocations(ctx: PathContext): Locations {
   if (known) return known;
 
   const at = (p: string | undefined, kind: ProtectedKind): Location[] => (p ? locate(p, kind, platform) : []);
-  const inHome = (...names: string[]): string => pathRules(platform).join(homeDir, ...names);
+  const inHome = (isFolder: boolean): Location[] =>
+    PROTECTED_NAMES.flatMap((entry) => {
+      const place = pathRules(platform).join(homeDir, ...entry.name.split("/"));
+      return entry.home && Boolean(entry.isFolder) === isFolder ? at(place, entry.home) : [];
+    });
   const locations: Locations = {
-    roots: [
-      ...at(inHome(".safe-chain"), "safe-chain"),
-      ...at(inHome(".aikido"), "safe-chain"),
-      ...at(safeChainRoot, "safe-chain"),
-      ...at(guardRootDir, "guard"),
-    ],
-    files: [
-      ...at(inHome(".gemini", "config", "hooks.json"), "hook-config"),
-      ...at(inHome(".claude", "settings.json"), "hook-config"),
-      ...at(inHome(".claude", "settings.local.json"), "hook-config"),
-      ...at(inHome(".codex", "hooks.json"), "hook-config"),
-      ...at(inHome(".codex", "config.toml"), "hook-config"),
-      ...at(nodeExecPath, "node"),
-    ],
+    roots: [...inHome(true), ...at(safeChainRoot, "safe-chain"), ...at(guardRootDir, "guard")],
+    files: [...inHome(false), ...at(nodeExecPath, "node")],
   };
   knownLocations.set(key, locations);
   return locations;

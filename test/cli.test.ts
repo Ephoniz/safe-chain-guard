@@ -6,6 +6,16 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  flagValue,
+  parseHarness,
+  parseMode,
+  parseShell,
+  parseTargets,
+  positionalArguments,
+  UsageError,
+} from "../src/cli/arguments.ts";
+import { answerPayload } from "../src/cli/hook.ts";
+import {
   getConfigPath,
   installHooks,
   isGuardHookCommand,
@@ -13,7 +23,8 @@ import {
   quotePathArg,
   uninstallHooks,
 } from "../src/installer.ts";
-import type { HarnessKind } from "../src/types.ts";
+import { ALL_PACKAGE_MANAGERS } from "../src/tools.ts";
+import type { EnforcementMode, HarnessKind } from "../src/types.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
 const WIN = process.platform === "win32";
@@ -144,6 +155,118 @@ test("CLI: check reports the decision and exits with 2 on a denial", () => {
     assert.equal(nothing.status, 1);
     assert.match(nothing.err, /provide a command/);
   });
+});
+
+/** Without the environment variables that also choose a mode or a shell. */
+function withoutGuardVariables(run: () => void): void {
+  const { SAFE_CHAIN_GUARD_MODE, SAFE_CHAIN_GUARD_SHELL } = process.env;
+  delete process.env.SAFE_CHAIN_GUARD_MODE;
+  delete process.env.SAFE_CHAIN_GUARD_SHELL;
+  try {
+    run();
+  } finally {
+    delete process.env.SAFE_CHAIN_GUARD_MODE;
+    delete process.env.SAFE_CHAIN_GUARD_SHELL;
+    if (SAFE_CHAIN_GUARD_MODE !== undefined) process.env.SAFE_CHAIN_GUARD_MODE = SAFE_CHAIN_GUARD_MODE;
+    if (SAFE_CHAIN_GUARD_SHELL !== undefined) process.env.SAFE_CHAIN_GUARD_SHELL = SAFE_CHAIN_GUARD_SHELL;
+  }
+}
+
+test("arguments: a flag has its value after a space or an equals sign", () => {
+  const cases: [string, string | undefined][] = [
+    ["--mode safe", "safe"],
+    ["--mode=safe", "safe"],
+    ["--dry-run --mode safe --json", "safe"],
+    ["--mode= --x", ""],
+    ["--mode", undefined],
+    ["--mode --json", undefined],
+    ["--mode --mode=safe", "safe"],
+    ["--modes safe", undefined],
+    ["npm install x", undefined],
+    ["", undefined],
+  ];
+  for (const [line, value] of cases) assert.equal(flagValue(line.split(" "), "--mode"), value, line);
+});
+
+test("arguments: modes, agents and shells", () => {
+  withoutGuardVariables(() => {
+    const modes = { "": "hybrid", safe: "safe", STRICT: "strict", hybrid: "hybrid", saef: "hybrid" };
+    for (const [name, mode] of Object.entries(modes)) assert.equal(parseMode([`--mode=${name}`]), mode, name);
+    process.env.SAFE_CHAIN_GUARD_MODE = "Strict";
+    assert.equal(parseMode([]), "strict");
+    assert.equal(parseMode(["--mode", "safe"]), "safe", "the flag comes before the variable");
+
+    for (const agent of [...AGENTS, "Claude"]) {
+      assert.equal(parseHarness(["--harness", agent]), agent.toLowerCase());
+    }
+    assert.equal(parseHarness(["--harness", "other"]), undefined);
+    assert.equal(parseHarness([]), undefined);
+
+    const shells = { powershell: "powershell", PWSH: "powershell", bash: "bash", sh: "bash", posix: "bash" };
+    for (const [name, shell] of Object.entries(shells)) assert.equal(parseShell(["--shell", name]), shell);
+    assert.equal(parseShell(["--shell", "fish"]), undefined);
+    assert.equal(parseShell([]), undefined);
+    process.env.SAFE_CHAIN_GUARD_SHELL = "pwsh";
+    assert.equal(parseShell([]), "powershell");
+  });
+});
+
+test("arguments: the agents to install for, and the command to check", () => {
+  assert.deepEqual(parseTargets(["--all"]), AGENTS);
+  assert.deepEqual(parseTargets(["--codex", "--dry-run", "--antigravity"]), ["antigravity", "codex"]);
+  assert.throws(() => parseTargets(["--dry-run"]), UsageError);
+
+  const words = "--mode safe npm install -g x --harness claude --verbose --shell bash y".split(" ");
+  assert.deepEqual(positionalArguments(words), ["npm", "install", "-g", "x", "y"]);
+  assert.deepEqual(positionalArguments(["ls", "--mode"]), ["ls"]);
+});
+
+test("a hook answers each kind of tool call", () => {
+  withoutGuardVariables(() => {
+    const answer = (payload: object, ...args: string[]): string =>
+      JSON.stringify(answerPayload(JSON.stringify(payload), args, "/opt/guard"));
+    const run = (command: string): object => ({ tool_name: "Bash", tool_input: { command } });
+    assert.equal(answer(run("ls")), "null");
+    assert.match(answer(run("/usr/bin/npm install x")), /"permissionDecision":"deny"/);
+
+    const edit = (file_path: string, command?: string): object => ({
+      tool_name: "Odd",
+      tool_input: { file_path, command },
+    });
+    assert.equal(answer(edit("a.ts")), "null");
+    assert.match(answer(edit("/opt/guard/dist/cli.js")), /"deny".*Blocked write/);
+    assert.match(answer(edit("/opt/guard/dist/cli.js", "ls")), /"deny".*Blocked write/);
+    assert.equal(answer(edit("a.ts", "ls")), "null");
+    assert.match(answer(edit("a.ts", "/usr/bin/npm install x")), /"deny"/);
+
+    const patch = (command: string): object => ({ tool_name: "apply_patch", tool_input: { command } });
+    assert.match(answer(patch("nonsense")), /"deny".*could not read any file path from this patch/);
+    assert.equal(answer(patch("*** Begin Patch\n*** Add File: a.ts\n+x\n*** End Patch")), "null");
+
+    const batch = (...commands: string[]): string =>
+      answer(
+        {
+          toolCall: {
+            name: "mcp_agy-fast_fast_run_checks",
+            args: { commands: commands.map((command) => ({ command })) },
+          },
+        },
+        ...["--harness", "antigravity", "--shell", "bash"],
+      );
+    assert.equal(batch("ls", "git status"), "null");
+    assert.match(batch("ls", "/usr/bin/npm install x"), /"decision":"deny".*Direct package manager path/);
+    assert.match(batch("/usr/bin/npm install x"), /"decision":"deny"/);
+  });
+});
+
+test("a payload that cannot be read is denied when it names any package manager", () => {
+  const answer = (payload: string): string => JSON.stringify(answerPayload(payload, [], "/opt/guard"));
+  for (const name of [...ALL_PACKAGE_MANAGERS, "pip312", "safe-chain", "NPM"]) {
+    assert.match(answer(`{broken "${name} install x"`), /"deny".*malformed/, name);
+  }
+  for (const text of ["{broken", "{broken pipeline", "{broken npmrc"]) {
+    assert.equal(answer(text), "null", text);
+  }
 });
 
 test("CLI: every kind of hook payload gets the right answer", () => {
@@ -297,7 +420,9 @@ test("installer: each agent gets its own hooks, and uninstalling twice is harmle
     });
     assert.equal(fs.readFileSync(agy, "utf8"), text);
     for (const agent of AGENTS) {
-      assert.equal(uninstallHooks([agent], home)[0]!.changed, true);
+      const removed = uninstallHooks([agent], home)[0]!;
+      assert.equal(removed.changed, true);
+      assert.match(removed.message, /^Removed (?:Antigravity|claude|codex) hook from /);
       const again = uninstallHooks([agent], home);
       assert.deepEqual([again.length, again[0]!.changed], [1, false]);
       assert.match(again[0]!.message, /^Skipped/);
@@ -313,6 +438,21 @@ test("installer: each agent gets its own hooks, and uninstalling twice is harmle
       assert.match(uninstallHooks(["codex"], home)[0]!.message, /no PreToolUse hooks/);
       assert.equal(fs.readFileSync(getConfigPath("codex", home), "utf8"), content);
     }
+  });
+});
+
+test("installer: only our own hooks decide which mode is installed now", () => {
+  withHome((home) => {
+    const file = getConfigPath("claude", home);
+    const theirs = { hooks: [{ type: "command", command: "my-linter --mode strict" }] };
+    const note = "safe-chain-guard hook --mode strict";
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ note, hooks: { PreToolUse: [theirs] } }));
+    const install = (mode?: EnforcementMode): string =>
+      installHooks({ targets: ["claude"], cliPath: "/x/dist/cli.js", homeDir: home, mode })[0]!.message;
+    assert.match(install(), /\(hybrid mode\)/);
+    install("safe");
+    assert.match(install(), /\(safe mode\)/);
   });
 });
 

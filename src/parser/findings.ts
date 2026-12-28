@@ -15,29 +15,26 @@ export class Findings {
   opensInteractiveShell = false;
   depthExceeded = false;
 
-  /** Only installs and directory changes so far. */
-  private onlyInstalls = true;
-  /** The same, but the output may be filtered or written to a file. */
-  private onlyInstallsAndOutput = true;
+  /** What runs next to the installs. `output`: only something that filters or stores their output. */
+  private alongside: "nothing" | "output" | "programs" = "nothing";
   /** Nothing so far that a plain install would not have. */
   private isPlain = true;
 
-  /** Something other than an install runs, or may run. */
-  noteOtherProgram(): void {
-    this.onlyInstalls = false;
-    this.onlyInstallsAndOutput = false;
-    this.isPlain = false;
-  }
-
-  /** Something that cannot be checked runs. */
+  /** Something that cannot be checked runs, or something that must not run. */
   refuse(reason: string): void {
     this.evasions.push(reason);
     this.noteOtherProgram();
   }
 
+  /** Something other than an install runs, or may run. */
+  noteOtherProgram(): void {
+    this.alongside = "programs";
+    this.isPlain = false;
+  }
+
   /** The output goes to a filter or a file. */
   noteOutputUse(): void {
-    this.onlyInstalls = false;
+    if (this.alongside === "nothing") this.alongside = "output";
   }
 
   /** Allowed, but not part of a plain install. */
@@ -53,8 +50,8 @@ export class Findings {
       tamperingReasons: this.tampering,
       evasionReasons: this.evasions,
       warnings: this.warnings,
-      isPurePackageCommand: installs && this.onlyInstalls,
-      isPureWithSafeOutputPipe: installs && this.onlyInstallsAndOutput,
+      isPurePackageCommand: installs && this.alongside === "nothing",
+      isPureWithSafeOutputPipe: installs && this.alongside !== "programs",
       isSimpleInstall: installs && this.isPlain,
       opensInteractiveShell: this.opensInteractiveShell,
       depthExceeded: this.depthExceeded,

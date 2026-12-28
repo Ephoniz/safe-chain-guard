@@ -64,12 +64,15 @@ function readFilePaths(args: Fields): string[] {
   ];
 }
 
+/** `CommandLine` is Antigravity's name for it. */
+export const COMMAND_FIELDS = ["CommandLine", "command", "cmd"];
+
+/** All of them: nobody tells us which one the tool reads, so a harmless one must not hide another. */
 function readCommands(args: Fields): string[] {
-  const [command] = textsIn(args, ["CommandLine", "command", "cmd"]);
   // Batch tools: `{ commands: ["npm test", { command: "npm run lint" }] }`
   const batch = Array.isArray(args.commands) ? args.commands : [];
-  const batchCommands = batch.map((item) => (isRecord(item) ? item.command : item)).filter(isFilledText);
-  return command === undefined ? batchCommands : [command, ...batchCommands];
+  const inBatch = batch.map((item) => (isRecord(item) ? item.command : item));
+  return [...new Set([...textsIn(args, COMMAND_FIELDS), ...inBatch].filter(isFilledText))];
 }
 
 const readCwd = (value: unknown): string | undefined => (isFilledText(value) ? value.trim() : undefined);

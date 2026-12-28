@@ -212,6 +212,15 @@ const BASH = [
   "wsl npm test",
   "man npm-install",
   "tldr npm",
+  // Looking at every file, protected ones too, changes nothing
+  "find / -type f -size +20M -exec ls -lh {} \\; 2> /dev/null | awk '{ print $NF \": \" $5 }'",
+  "find ~ -type f -exec grep -H 'text' {} \\;",
+  "find $HOME -name '*.ogg' -type f -exec du -h '{}' \\;",
+  "find / -name '*.conf' -execdir cat {} +",
+  "find ~ -type f -exec sed -n 1p {} \\; -iname '*.md'",
+  "find ~ -type f -exec sha256sum {} + -exec stat {} \\;",
+  "find / -name *.mp3 -fprint list.txt",
+  "find ~ -name '*.md' -fprintf list.txt '%p'",
 ];
 const POWERSHELL = [
   "npm test",
@@ -268,6 +277,9 @@ const POWERSHELL = [
   "taskkill /PID 123 /F",
   "Remove-Item C:\\temp\\x -Recurse",
   "echo $env:USERPROFILE",
+  "del /?",
+  "robocopy /?",
+  "robocopy src dst /Z /R:5 /W:15",
 ];
 
 const tools = [

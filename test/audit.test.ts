@@ -703,13 +703,14 @@ test("hostile input cannot outlast the hook timeout (F7 F58 F75 F76 F78 F97)", (
   ];
   for (const shell of ["bash", "ps"] as const) {
     for (const input of inputs) {
-      const start = performance.now();
+      const start = process.cpuUsage(); // the clock on the wall also counts other programs
       try {
         decide(input, shell);
       } catch (err) {
         assert.ok(err instanceof RangeError, String(err)); // the CLI turns any error into a deny
       }
-      const ms = performance.now() - start;
+      const { user, system } = process.cpuUsage(start);
+      const ms = (user + system) / 1000;
       assert.ok(ms < 5000, `${Math.round(ms)} ms (${shell}): ${input.slice(0, 40)}`);
     }
   }

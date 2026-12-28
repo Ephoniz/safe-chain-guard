@@ -1,30 +1,30 @@
 import { isHardLinkToProtected } from "./protected/hard-links.ts";
-import { matchLocation, type PathHit, type ProtectedKind } from "./protected/locations.ts";
+import { followLinks, resolveRealPathBestEffort } from "./protected/links.ts";
+import { matchLocation, type PathHit } from "./protected/locations.ts";
+import type { ProtectedKind } from "./protected/names.ts";
 import {
   isNative,
   isRemotePath,
   normalizeForComparison,
   type PathContext,
   resolveLexically,
-  resolveRealPathBestEffort,
+  toAbsolute,
 } from "./protected/paths.ts";
 import { matchWildcardPath } from "./protected/wildcards.ts";
 
+export { normalizeTargetFilePath, resolveRealPathBestEffort } from "./protected/links.ts";
 /**
  * Does a path, however it is written, reach something that agents may not change?
  *
- * - `protected/locations.ts`: the list of what is protected.
- * - `protected/paths.ts`: brings a path to one form (home folder, drives, `..`, symlinks).
+ * - `protected/names.ts`: the list of what is protected. A new file is one line there.
+ * - `protected/locations.ts`: where those files are for this user.
+ * - `protected/paths.ts`: brings a path to one form (home folder, drives, `..`).
+ * - `protected/links.ts`: finds the file behind symlinks.
  * - `protected/wildcards.ts` and `protected/hard-links.ts`: two ways to reach a file by another name.
  */
-export { type PathHit, PROTECTED_FRAGMENT, type ProtectedKind } from "./protected/locations.ts";
-export {
-  defaultPathContext,
-  normalizeForComparison,
-  normalizeTargetFilePath,
-  type PathContext,
-  resolveRealPathBestEffort,
-} from "./protected/paths.ts";
+export type { PathHit } from "./protected/locations.ts";
+export { HOOK_FILES, PROTECTED_FRAGMENT, type ProtectedKind } from "./protected/names.ts";
+export { defaultPathContext, normalizeForComparison, type PathContext } from "./protected/paths.ts";
 
 /** Longest path that is looked up on disk. */
 const MAX_PATH_LENGTH = 4096;
@@ -38,9 +38,15 @@ function shareOf(p: string): string {
     .join("\\");
 }
 
-function isOnWorkspaceShare(target: string, ctx: PathContext): boolean {
-  if (!ctx.cwd) return false;
-  return shareOf(resolveLexically(ctx.cwd, { ...ctx, cwd: undefined })) === shareOf(target);
+/** A path on the network is allowed only when the agent works on the same share. */
+function classifyRemotePath(target: string, ctx: PathContext): PathHit | null {
+  const workspace = ctx.cwd ? resolveLexically(ctx.cwd, { ...ctx, cwd: undefined }) : null;
+  if (workspace !== null) {
+    // The workspace can also be a connected drive, or a link to the share
+    const real = isNative(ctx.platform) ? resolveRealPathBestEffort(workspace) : workspace;
+    if ([workspace, real].some((folder) => shareOf(folder) === shareOf(target))) return null;
+  }
+  return { kind: "remote", relation: "inside" };
 }
 
 /** Decide whether a path, as written by the agent, reaches something protected. */
@@ -56,19 +62,33 @@ export function classifyPath(
   const target = resolveLexically(text, ctx);
   const byName = matchLocation(normalizeForComparison(target, ctx.platform), ctx);
   if (byName?.relation === "inside") return byName;
-
-  // Nothing below this line may see a network path: Windows would authenticate to that host
-  if (ctx.platform === "win32" && isRemotePath(target)) {
-    return isOnWorkspaceShare(target, ctx) ? byName : { kind: "remote", relation: "inside" };
-  }
+  if (isRemotePath(target, ctx.platform)) return classifyRemotePath(target, ctx) ?? byName;
   // Length only counts once `/./` and `/../` are gone: padding must not hide a path
   if (!isNative(ctx.platform) || target.length > MAX_PATH_LENGTH) return byName;
 
-  const realPath = resolveRealPathBestEffort(target);
-  const byTarget = matchLocation(normalizeForComparison(realPath, ctx.platform), ctx);
-  if (byTarget?.relation === "inside") return byTarget;
-  if (isHardLinkToProtected(target, ctx)) return { kind: "hook-config", relation: "inside" };
-  return byName ?? byTarget;
+  const onDisk = [target, ...withDotsAfterLinks(text, ctx)].map((p) => classifyOnDisk(p, ctx));
+  const hits = [byName, ...onDisk].filter((hit) => hit !== null);
+  return hits.find((hit) => hit.relation === "inside") ?? hits[0] ?? null;
+}
+
+/**
+ * On Unix `link/..` is the folder above the target of the link. Programs that remove both names
+ * before they open the file get another one, so both readings count.
+ */
+function withDotsAfterLinks(text: string, ctx: PathContext): string[] {
+  const written = toAbsolute(text, ctx);
+  const isAmbiguous = ctx.platform !== "win32" && written.includes("/..");
+  return isAmbiguous && written.length <= MAX_PATH_LENGTH ? [written] : [];
+}
+
+/** The same question for the file behind the links. */
+function classifyOnDisk(target: string, ctx: PathContext): PathHit | null {
+  const linked = followLinks(target);
+  if (isRemotePath(linked, ctx.platform)) return classifyRemotePath(linked, ctx);
+  const real = resolveRealPathBestEffort(linked);
+  const hit = matchLocation(normalizeForComparison(real, ctx.platform), ctx);
+  if (hit?.relation === "inside") return hit;
+  return isHardLinkToProtected(real, ctx) ? { kind: "hook-config", relation: "inside" } : hit;
 }
 
 /** How each kind is called in messages to the user. */

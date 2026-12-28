@@ -60,7 +60,7 @@ const CASES: Record<Dialect, Array<[source: string, read: string]>> = {
     ["a\\ b", "[a b]q"],
     ["a\\", "[a]q"],
     ["a\\\nb", "[ab]"],
-    ["a\\\r\nb", "[ab]"],
+    ["a\\\r\nb", "[ab] ?a backslash before a Windows newline"],
     ['"a\\\nb"', "[ab]q"],
     ['"a\\$b\\`\\"\\\\\\c"', '[a$b`"\\\\c]q'],
     [
@@ -157,7 +157,7 @@ const CASES: Record<Dialect, Array<[source: string, read: string]>> = {
     ["a\r\nb", "[a] / (\\n) [b]"],
     ["a `\n b", "[a] [b]"],
     ["a` b", "[a b]q"],
-    ["a`nb", "[anb]q"],
+    ["a`nb", "[a\nb]q"],
     ["`a", "[a]q"],
     ["a`", "[a]q"],
     ["a`\nb", "[a\nb]q"],

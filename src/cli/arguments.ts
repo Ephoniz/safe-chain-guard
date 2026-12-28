@@ -1,10 +1,10 @@
+import { HARNESSES } from "../installer/agents.ts";
 import type { EnforcementMode, HarnessKind, ShellFlavor } from "../types.ts";
 
 /** Something the user can correct: they see the message, and the program ends with code 1. */
 export class UsageError extends Error {}
 
 const FLAGS_WITH_VALUE = ["--mode", "--harness", "--shell"];
-const HARNESSES: HarnessKind[] = ["antigravity", "claude", "codex"];
 const SHELL_NAMES = new Map<string, ShellFlavor>([
   ["powershell", "powershell"],
   ["pwsh", "powershell"],

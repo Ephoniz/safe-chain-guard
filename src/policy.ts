@@ -11,7 +11,11 @@ import {
 } from "./policy/denials.ts";
 import { ensurePosixShims } from "./policy/git-bash-shims.ts";
 import { detectSafeChainInstall, isGitBash, safeChainRootOf, shimsFor } from "./policy/install.ts";
-import { prependSafeChainPath, stripExactSafeChainPrefix } from "./policy/path-prefix.ts";
+import {
+  buildPrefixAfterActivation,
+  buildSafeChainPrefix,
+  stripExactSafeChainPrefix,
+} from "./policy/path-prefix.ts";
 import { isCurrentPathProtected } from "./policy/strict-path.ts";
 import { activatesVirtualenv, leadingActivation } from "./policy/virtualenv.ts";
 import { classifyPath, PROTECTED_LABEL } from "./protected.ts";
@@ -31,8 +35,10 @@ import type {
  * - `policy/install.ts`: finds Safe Chain on disk.
  * - `policy/denials.ts`: the reasons to stop a command, and their messages.
  * - `policy/path-prefix.ts`: the text put before an install.
+ * - `policy/agent-answer.ts`: what the decision means for each agent and mode.
  * - `policy/virtualenv.ts`, `policy/git-bash-shims.ts`, `policy/strict-path.ts`: special cases.
  */
+export { type AgentAnswer, answerAgent } from "./policy/agent-answer.ts";
 export { COMPOUND_REASON } from "./policy/denials.ts";
 export { ensurePosixShims } from "./policy/git-bash-shims.ts";
 export { detectSafeChainInstall } from "./policy/install.ts";
@@ -52,6 +58,8 @@ interface Setup {
   shell: ShellFlavor;
   info: SafeChainInstallInfo;
   options: PolicyOptions;
+  /** The start of the line that activates a virtualenv, already taken off the command. */
+  activation: string;
 }
 
 function readSetup(options: PolicyOptions): Setup {
@@ -62,17 +70,25 @@ function readSetup(options: PolicyOptions): Setup {
     shell: options.shell ?? (platform === "win32" ? "powershell" : "bash"),
     info: options.safeChainInfo ?? detectSafeChainInstall(options.homeDir ?? os.homedir(), platform),
     options,
+    activation: "",
   };
 }
 
 export function evaluateCommand(command: string, options: PolicyOptions = {}): PolicyDecision {
-  const setup = readSetup(options);
+  return evaluate(command, readSetup(options));
+}
+
+function evaluate(command: string, setup: Setup): PolicyDecision {
   // A command that we rewrote before comes back with the prefix still on it
   const unwrapped = stripExactSafeChainPrefix(command, setup.info, setup.shell, setup.platform);
   const bareCommand = unwrapped ?? command;
 
+  // The shims go on PATH after the activation, not before it: so decide about the rest first
   const activation = leadingActivation(bareCommand, setup.shell);
-  if (activation) return evaluateAfterActivation(activation, bareCommand.slice(activation.length), options);
+  if (activation) {
+    const rest = bareCommand.slice(activation.length);
+    return evaluate(rest, { ...setup, activation: setup.activation + activation });
+  }
 
   const analysis = analyze(bareCommand, setup);
   const forbidden = forbiddenCommand(analysis);
@@ -88,7 +104,7 @@ function evaluateInstall(
   analysis: CommandAnalysis,
   setup: Setup,
 ): PolicyDecision {
-  const { mode, platform, shell } = setup;
+  const { mode, platform, shell, activation } = setup;
   const deny = (reason: string): PolicyDecision => ({ action: "deny", reason, analysis });
 
   const notCovered =
@@ -101,23 +117,27 @@ function evaluateInstall(
   if (notCoveredInGitBash) return deny(notCoveredInGitBash);
 
   const programs = [...new Set(analysis.invocations.map((invocation) => invocation.actualBinary))];
+  // Any other command in the line could move the shims (`hash -p`, `printf -v PATH`, a sourced file)
+  const isAlone = analysis.isPurePackageCommand || analysis.isPureWithSafeOutputPipe;
   const shimsComeFirst = isWrapped || isPathReady(programs, { ...setup, info });
   if (shimsComeFirst && !activatesVirtualenv(analysis)) {
-    // Any other command in the line could move the shims (`hash -p`, `printf -v PATH`, a sourced file)
-    const isAlone = analysis.isPurePackageCommand || analysis.isPureWithSafeOutputPipe;
     return isAlone ? { action: "allow", analysis } : deny(COMPOUND_REASON);
   }
 
   const installs = analysis.invocations.map(({ tool, subcommand }) => `${tool} ${subcommand}`);
   const summary = [...new Set(installs)].join(", ");
   if (mode === "strict") return deny(unprotectedPath(summary, shimsFor(info, platform, shell).folder, info));
+  if (!isAlone) return deny(COMPOUND_REASON);
 
   const notes = analysis.warnings.map((warning) => ` Note: ${warning}`).join("");
+  const reason = `[safe-chain-guard] Prepended Aikido Safe Chain shims & bin to PATH for: ${summary}.${notes}`;
+  const buildPrefix = activation ? buildPrefixAfterActivation : buildSafeChainPrefix;
   return {
     action: "rewrite",
-    reason: `[safe-chain-guard] Prepended Aikido Safe Chain shims & bin to PATH for: ${summary}.${notes}`,
-    rewrittenCommand: prependSafeChainPath(command, info, shell, programs, platform),
-    analysis,
+    reason,
+    rewrittenCommand: activation + buildPrefix(info, shell, programs, platform) + command,
+    // The activation is a script in the workspace, and Safe Chain does not check it
+    analysis: activation ? { ...analysis, isPurePackageCommand: false, isSimpleInstall: false } : analysis,
   };
 }
 
@@ -135,32 +155,19 @@ function analyze(command: string, { info, platform, shell, options }: Setup): Co
   });
 }
 
-/** Decide about the rest of the line, and put the shims on PATH after the activation, not before it. */
-function evaluateAfterActivation(activation: string, rest: string, options: PolicyOptions): PolicyDecision {
-  const decision = evaluateCommand(rest, { ...options, pathAlreadyProtected: false });
-  if (decision.action !== "rewrite" || decision.rewrittenCommand === undefined) return decision;
-  // In braces, or `|| true` would also hide a failed activation and the install would go on
-  const wrapped = decision.rewrittenCommand.replace(/^(unset -f [^|]* \|\| true); /, "{ $1; } && ");
-  return {
-    ...decision,
-    rewrittenCommand: activation + wrapped,
-    // The activation is a script in the workspace, and Safe Chain does not check it
-    analysis: decision.analysis && {
-      ...decision.analysis,
-      isPurePackageCommand: false,
-      isSimpleInstall: false,
-    },
-  };
-}
-
-/** Makes the shims for Git Bash the first time they are needed. Not when the caller gave its own `info`. */
+/**
+ * `safe-chain-guard install` makes the shims for Git Bash, and the hook passes what it found on disk in
+ * `safeChainInfo`. Only a caller that passes nothing gets missing shims made here.
+ */
 function withGitBashShims({ info, options }: Setup): SafeChainInstallInfo {
   if (info.hasPosixShims || options.safeChainInfo || !ensurePosixShims(info)) return info;
   return { ...info, hasPosixShims: true, posixShims: info.availableShims };
 }
 
 /** Whether PATH has the shims first without our help. Only strict mode looks at it. */
-function isPathReady(programs: string[], { mode, info, platform, shell, options }: Setup): boolean {
+function isPathReady(programs: string[], setup: Setup): boolean {
+  const { mode, info, platform, shell, options, activation } = setup;
+  if (activation) return false; // the virtualenv is in front of them now
   if (typeof options.pathAlreadyProtected === "boolean") return options.pathAlreadyProtected;
   if (mode !== "strict") return false;
   return isCurrentPathProtected(info, programs, options.envPath ?? process.env.PATH ?? "", platform, shell);

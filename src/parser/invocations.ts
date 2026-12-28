@@ -1,6 +1,6 @@
 /** Describes the package manager calls that fetch something, and whether they go around Safe Chain. */
 import type { BypassKind, PackageInvocation } from "../types.ts";
-import { extractRawBinaryName, hasPath } from "./names.ts";
+import { baseName, hasPath } from "./names.ts";
 import type { StartedCall } from "./program-call.ts";
 import { isShimPath, type SafeChainFolders } from "./safe-chain-folders.ts";
 
@@ -31,9 +31,9 @@ export function describeInstall(
     rawExecutable: call.program.text,
     subcommand: install.subcommand,
     segment: call.segment.raw,
-    isExplicitBypass: bypass !== null,
-    bypassKind: bypass?.kind,
-    bypassReason: bypass?.reason,
+    ...(bypass
+      ? { isExplicitBypass: true, bypassKind: bypass.kind, bypassReason: bypass.reason }
+      : { isExplicitBypass: false, bypassKind: undefined, bypassReason: undefined }),
   };
 }
 
@@ -63,7 +63,7 @@ function findBypass(
 export function describeEntryPoint(call: StartedCall, tool: string, reason: string): PackageInvocation {
   return {
     tool,
-    actualBinary: extractRawBinaryName(call.program.text),
+    actualBinary: baseName(call.program.text),
     rawExecutable: call.program.text,
     subcommand: "install",
     segment: call.segment.raw,

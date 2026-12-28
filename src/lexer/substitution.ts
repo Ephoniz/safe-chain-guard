@@ -1,42 +1,32 @@
-import { type Reader, readCommandLine, type Shell } from "./reader.ts";
-
-/** Index after the quoted text or escaped character at `index`, or `index` itself if there is none. */
-export type SkipQuoted = (source: string, index: number) => number;
-
-/** Index of the parenthesis that closes the one at `open`, or the length of the source. */
-export function findClosingParen(source: string, open: number, skipQuoted: SkipQuoted): number {
-  let depth = 0;
-  let index = open;
-  while (index < source.length) {
-    const afterQuoted = skipQuoted(source, index);
-    if (afterQuoted > index) {
-      index = afterQuoted;
-      continue;
-    }
-    const char = source[index];
-    if (char === "(") depth++;
-    if (char === ")") depth--;
-    if (depth === 0) return index;
-    index++;
-  }
-  return source.length;
-}
+import { Reader, type Rule } from "./reader.ts";
 
 /**
- * `$(...)`, `<(...)` or `>(...)`, with the reader on the first character. The command inside is kept
- * to be checked on its own, and the word it is part of can have any value.
+ * `$(...)`, `<(...)` or `>(...)`, with the reader on the first character. The commands inside are kept
+ * to be checked on their own, and the word they are part of can have any value.
+ *
+ * Only the shell's own rules can tell where they end: a `)` can be in quotes, in a comment or in a
+ * heredoc. So they are read here too, and the reader that did it is returned.
  */
-export function takeSubstitution(reader: Reader, skipQuoted: SkipQuoted): void {
-  const { source } = reader;
-  const open = reader.position + 1;
-  const close = findClosingParen(source, open, skipQuoted);
-  if (close === source.length) reader.problems.push("unterminated ( )");
-  reader.segment.substitutions.push(source.slice(open + 1, close));
+export function takeSubstitution(reader: Reader): Reader {
+  const start = reader.position + 2;
+  const inside = new Reader(reader.source, reader.shell, start);
+  while (!inside.atEnd && (inside.char !== ")" || inside.openParens > 0)) {
+    inside.readWith(reader.shell.rules);
+  }
+  const end = inside.position;
+  reader.problems.push(...(inside.atEnd ? ["unterminated ( )"] : inside.problems));
+  inside.endSegment("");
+
+  reader.segment.substitutions.push(reader.source.slice(start, end));
   reader.word.dynamic = true;
-  reader.takeTo(close + 1);
+  reader.takeTo(end + 1);
+  return inside;
 }
 
-/** The commands in every `$(...)` of a text. */
-export function findSubstitutions(text: string, shell: Shell): string[] {
-  return readCommandLine(text, shell).segments.flatMap((segment) => segment.substitutions);
+/** The commands in a text of which only the parts that `rules` know are special, such as a heredoc. */
+export function findSubstitutions(text: string, reader: Reader, rules: Rule[]): string[] {
+  const inside = new Reader(text, reader.shell);
+  while (!inside.atEnd) inside.readWith(rules);
+  reader.problems.push(...inside.problems);
+  return inside.segment.substitutions;
 }
