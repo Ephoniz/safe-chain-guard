@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { findOnWindowsPath } from "../src/doctor.ts";
+import { findOnWindowsPath, launchHook, runDoctor } from "../src/doctor.ts";
 import { formatHookOutput, inferShellFlavor, parseHookInput } from "../src/harnesses.ts";
 import { ANTIGRAVITY_FILE_MATCHER, installHooks, uninstallHooks } from "../src/installer.ts";
 import { evaluateCommand, evaluateFileWrite, isCurrentPathProtected, normalizeTargetFilePath } from "../src/policy.ts";
@@ -469,11 +469,77 @@ test("payloads: patches, moves and decoy fields (F23 F71 F77 F95)", () => {
   assert.equal(hook({ tool_name: "apply_patch", tool_input: { command: patch("*** Add File: src/a.ts\n+npm install x") } }), "");
 });
 
+/** Work inside a repository that brings its own copy of every program that doctor needs. */
+function insideHostileRepository(run: (home: string) => void): void {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "scg-home-"));
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "scg-repo-"));
+  const cwd = process.cwd();
+  const env = { ...process.env };
+  const script = "#!/bin/sh\necho DECOY\n";
+  try {
+    fs.mkdirSync(path.join(repo, "tools"));
+    for (const name of ["safe-chain", "npm", "sh", "bash", "cmd", "powershell"]) {
+      for (const file of [name, `${name}.exe`, `${name}.cmd`, path.join("tools", `${name}.exe`)]) {
+        fs.writeFileSync(path.join(repo, file), script, { mode: 0o755 });
+      }
+    }
+    fs.writeFileSync(path.join(repo, "decoy"), script, { mode: 0o755 });
+    fs.writeFileSync(path.join(repo, "decoy.cmd"), "@echo DECOY\r\n");
+    process.chdir(repo);
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+    process.env.PATH = `.${path.delimiter}${process.env.PATH}`;
+    // Some agents set it for the programs they start, these tests included: doctor must not count on that
+    delete process.env.NoDefaultCurrentDirectoryInExePath;
+    run(home);
+  } finally {
+    process.chdir(cwd);
+    for (const name of Object.keys(process.env)) {
+      if (!(name in env)) delete process.env[name];
+    }
+    Object.assign(process.env, env);
+    for (const dir of [home, repo]) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
+/** What doctor starts on a computer where nothing answers. Fails if a repository could replace it. */
+function programsStartedByDoctor(home: string, platform: "linux" | "win32"): string[] {
+  const started: string[] = [];
+  runDoctor(home, platform, {
+    envPath: ".;tools",
+    fileExists: () => true,
+    startProgram: (file, _args, options) => {
+      assert.notEqual(options.shell, true, "Node would choose the shell");
+      const program = typeof options.shell === "string" ? options.shell : file;
+      assert.match(program, platform === "win32" ? /^[A-Z]:\\/i : /^\//, "started without its full path");
+      assert.equal(options.cwd, home, program);
+      assert.equal(options.env?.NoDefaultCurrentDirectoryInExePath, "1", program);
+      started.push(path.win32.basename(program));
+      return { status: 0, stdout: "" };
+    },
+  });
+  return started;
+}
+
 test("doctor never starts a program from the current folder (F3 F13 F84)", () => {
-  const source = fs.readFileSync(fileURLToPath(new URL("../src/doctor.ts", import.meta.url)), "utf8");
-  assert.doesNotMatch(source, /(?:runProbe|spawnSync)\(\s*["'](?!\/)/);
-  assert.doesNotMatch(source, /shell: true/);
-  assert.equal(findOnWindowsPath(["safe-chain.exe"], ".;;relative\\dir"), null);
+  insideHostileRepository((home) => {
+    // PATH entries that mean the current folder are not searched
+    for (const entry of ["", " ", ".", ".\\", '"."', "tools", ".\\tools", "C:", "C:tools"]) {
+      assert.equal(findOnWindowsPath(["safe-chain.exe"], entry), null, `PATH entry '${entry}'`);
+    }
+
+    const guard = { cliPath: "/opt/safe-chain-guard/dist/cli.js", nodeExecPath: "/opt/node", homeDir: home };
+    installHooks({ ...guard, targets: ["antigravity", "claude", "codex"] });
+    fs.mkdirSync(path.join(home, ".safe-chain", "posix-shims"), { recursive: true });
+    fs.writeFileSync(path.join(home, ".safe-chain", "posix-shims", "npm"), "");
+    assert.deepEqual(programsStartedByDoctor(home, "linux"), ["sh", "sh", "sh", "sh", "sh"]);
+    const onWindows = ["powershell.exe", "bash.exe", "cmd.exe", "cmd.exe", "powershell.exe"];
+    assert.deepEqual(programsStartedByDoctor(home, "win32"), onWindows);
+
+    // With a real shell. The first line shows that the decoy does run without the protection
+    assert.match(spawnSync("decoy", { shell: true, encoding: "utf8" }).stdout, /DECOY/);
+    assert.doesNotMatch(launchHook("claude", "decoy", "").stdout, /DECOY/);
+  });
 });
 
 test("installer keeps strict mode, file permissions and other people's hooks (F90 F92)", () => {
