@@ -83,6 +83,8 @@ A rewritten install follows the permission mode your agent is already in. When y
 
 Denied commands are denied in every mode.
 
+**Safe mode.** Install with `--mode safe` to always be asked before anything Safe Chain cannot check in full: `npx`, `uv run`, git and URL packages, virtualenvs, unusual options. This holds in auto mode too. Plain registry installs still follow the agent. Codex hooks cannot ask, so those commands are denied there. In a terminal, `install` asks which mode you want.
+
 Use `--mode strict` to never rewrite commands and only permit installs when `PATH` already puts `~/.safe-chain/shims` first and includes `~/.safe-chain/bin`.
 
 ## Quickstart
@@ -132,6 +134,9 @@ npm test
 
 # 6. Fuzz the parser: random commands run in real bash, dash and PowerShell with a fake npm
 npm run fuzz
+
+# 7. Test the tests: put one small bug at a time in src/ and check that the tests notice
+npm run mutate -- --quick --sample 200
 ```
 
 *(**Codex skips the hooks until you approve them**, and again after every change: approve both with `/hooks` in the CLI or in Settings > Hooks in the app, then start a new session. For enterprise/team enforcement, deploy via managed/org-required hook policies where available so hooks are fail-closed and read-only to the agent.)*

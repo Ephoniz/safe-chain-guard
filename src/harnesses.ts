@@ -1,5 +1,6 @@
 import { COMPOUND_REASON } from "./policy.ts";
 import type {
+  EnforcementMode,
   HarnessKind,
   ParsedHookInput,
   PolicyDecision,
@@ -12,7 +13,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function extractPathsFromPatchText(patchText: string): string[] {
   const paths: string[] = [];
-  const regex = /^\*\*\*\s+(?:(?:Update|Add|Delete)\s+File|Move\s+to):\s+(.+)$/gm;
+  // Spaces only: `\s` would run into the next line and hide the file named there
+  const regex = /^\*\*\*[ \t]+(?:(?:Update|Add|Delete)[ \t]+File|Move[ \t]+to):[ \t]+(.+)$/gm;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(patchText)) !== null) {
     const p = match[1]?.trim();
@@ -222,8 +224,11 @@ export function formatDenyOutput(
  * - Claude Code, `auto`: `allow` for what Safe Chain checks in full. The rest (`npx`, `uv run`, git
  *   packages) runs other code too, so no decision: Claude Code's own review still applies.
  * - Claude Code, other modes: `ask`.
+ *
+ * With `askFirst` (safe mode, for anything but a plain install) the answer is always `ask`.
  */
-function rewriteDecision(input: ParsedHookInput, decision: PolicyDecision): "allow" | "ask" | undefined {
+function rewriteDecision(input: ParsedHookInput, decision: PolicyDecision, askFirst: boolean): "allow" | "ask" | undefined {
+  if (askFirst) return "ask";
   if (input.harness === "codex" || input.permissionMode === "bypassPermissions") return "allow";
   if (input.permissionMode !== "auto") return "ask";
   return decision.analysis?.isSimpleInstall ? "allow" : undefined;
@@ -236,6 +241,7 @@ function rewriteDecision(input: ParsedHookInput, decision: PolicyDecision): "all
 export function formatHookOutput(
   input: ParsedHookInput,
   decision: PolicyDecision,
+  mode: EnforcementMode = "hybrid",
 ): Record<string, unknown> | null {
   if (decision.action === "allow") {
     if (input.harness === "codex" && decision.analysis?.opensInteractiveShell) {
@@ -269,6 +275,15 @@ export function formatHookOutput(
     );
   }
 
+  const askFirst = mode === "safe" && !decision.analysis?.isSimpleInstall;
+  if (askFirst && input.harness === "codex") {
+    return formatDenyOutput(
+      input.harness,
+      "[safe-chain-guard] Safe mode: this command can run code that Safe Chain does not check, and Codex hooks cannot ask the user. " +
+        "Ask the user to run it in their own terminal. Plain registry installs work.",
+    );
+  }
+
   if (!decision.rewrittenCommand) {
     return formatDenyOutput(
       input.harness,
@@ -283,7 +298,7 @@ export function formatHookOutput(
         : "CommandLine";
     // `allow` only passes the call on: Antigravity's own permission settings still decide
     return {
-      decision: "allow",
+      decision: askFirst ? "ask" : "allow",
       reason: decision.reason ?? "[safe-chain-guard] Enforced Aikido Safe Chain PATH.",
       overwrite: {
         [argKey]: decision.rewrittenCommand,
@@ -296,7 +311,7 @@ export function formatHookOutput(
       ? "cmd"
       : "command";
 
-  const permissionDecision = rewriteDecision(input, decision);
+  const permissionDecision = rewriteDecision(input, decision, askFirst);
 
   return {
     hookSpecificOutput: {

@@ -1,6 +1,11 @@
 export type HarnessKind = "antigravity" | "claude" | "codex";
 
-export type EnforcementMode = "hybrid" | "strict";
+/**
+ * - `hybrid`: rewrite installs, and follow the permission mode of the agent.
+ * - `safe`: the same, but a person always approves what Safe Chain cannot check in full (`npx`, `uv run`...).
+ * - `strict`: never rewrite, only accept installs when PATH is already protected.
+ */
+export type EnforcementMode = "hybrid" | "safe" | "strict";
 
 export type ShellFlavor = "powershell" | "bash";
 

@@ -250,7 +250,7 @@ function matchGlob(raw: string, ctx: PathContext): PathHit | null {
 /** Decide whether a path, as written by the agent, reaches something protected. */
 export function classifyPath(raw: string, ctx: PathContext, options: { glob?: boolean } = {}): PathHit | null {
   const text = raw.trim();
-  if (!text || text.length > 4096 || text.includes("\0")) return null;
+  if (!text || text.includes("\0")) return null;
   if (options.glob) return matchGlob(text, ctx);
 
   const lexical = resolveLexically(text, ctx);
@@ -264,7 +264,8 @@ export function classifyPath(raw: string, ctx: PathContext, options: { glob?: bo
       ? byName
       : { kind: "remote", relation: "inside" };
   }
-  if (!isNative(ctx.platform)) return byName;
+  // Length only counts once `/./` and `/../` are gone: padding must not hide a path
+  if (!isNative(ctx.platform) || lexical.length > 4096) return byName;
 
   const byTarget = matchKnown(normalizeForComparison(resolveRealPathBestEffort(lexical), ctx.platform), ctx);
   if (byTarget?.relation === "inside") return byTarget;

@@ -9,8 +9,15 @@
   - Antigravity: its own permission settings decide.
 - What was denied is still denied in every mode.
 
+### Added
+- `install --mode safe`: always asks before anything Safe Chain cannot check in full (`npx`, `uv run`, git packages), even when the agent runs without prompts. Denied on Codex, whose hooks cannot ask. In a terminal, `install` asks which mode you want.
+- `install` rejects an unknown `--mode`. Before, a typo installed the default mode.
+- `npm run mutate` puts small bugs in the code, one at a time, and lists the ones that no test notices.
+
 ### Security
 - Installs started with Claude Code's Monitor tool are denied. Claude Code ignores rewritten commands there, so Safe Chain never saw them.
+- A protected path padded with `/./` past 4,096 characters was not recognized.
+- Codex: `powershell -NoExit -File script.ps1` leaves a shell open and is denied, like other interactive shells.
 
 No reinstall is needed after updating a global install.
 

@@ -74,7 +74,7 @@ function buildHookCommand(
   mode: EnforcementMode,
   platform: NodeJS.Platform,
 ): string {
-  const modeFlag = mode === "strict" ? " --mode strict" : "";
+  const modeFlag = mode === "hybrid" ? "" : ` --mode ${mode}`;
   const command = `${quotePathArg(nodeExecPath)} ${quotePathArg(cliPath)} hook --harness ${harness}${modeFlag}`;
   if (harness !== "codex" || platform !== "win32") {
     return command;
@@ -115,13 +115,22 @@ function isGuardHookGroup(entry: unknown): boolean {
   });
 }
 
-function installedInStrictMode(config: Record<string, unknown>): boolean {
+/** Answer to the question of `install`. `undefined` keeps the current mode. */
+export function modeFromAnswer(answer: string): EnforcementMode | undefined | "unknown" {
+  const modes: Record<string, EnforcementMode | undefined> = { "": undefined, "1": "hybrid", "2": "safe" };
+  const key = answer.trim();
+  return Object.hasOwn(modes, key) ? modes[key] : "unknown";
+}
+
+/** Reinstalling without `--mode` must not drop a stricter mode. */
+function installedMode(config: Record<string, unknown>): EnforcementMode {
   const commands: string[] = [];
   JSON.stringify(config, (key, value: unknown) => {
     if (key === "command" && isGuardHookCommand(value)) commands.push(value);
     return value;
   });
-  return commands.some((c) => / --mode[ =]strict\b/.test(c));
+  const has = (mode: EnforcementMode): boolean => commands.some((c) => new RegExp(` --mode[ =]${mode}\\b`).test(c));
+  return has("strict") ? "strict" : has("safe") ? "safe" : "hybrid";
 }
 
 /** Current Antigravity names, then the ones that older versions used. */
@@ -171,7 +180,7 @@ export function installHooks(options: InstallOptions): InstallActionResult[] {
   for (const harness of options.targets) {
     const configPath = getConfigPath(harness, homeDir);
     const config = readJsonOrEmpty(configPath);
-    const mode: EnforcementMode = options.mode ?? (installedInStrictMode(config) ? "strict" : "hybrid");
+    const mode: EnforcementMode = options.mode ?? installedMode(config);
     const command = buildHookCommand(nodeExecPath, options.cliPath, harness, mode, platform);
 
     if (harness === "antigravity") {

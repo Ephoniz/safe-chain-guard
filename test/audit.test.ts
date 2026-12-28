@@ -9,7 +9,7 @@ import { findOnWindowsPath } from "../src/doctor.ts";
 import { formatHookOutput, inferShellFlavor, parseHookInput } from "../src/harnesses.ts";
 import { ANTIGRAVITY_FILE_MATCHER, installHooks, uninstallHooks } from "../src/installer.ts";
 import { evaluateCommand, evaluateFileWrite, isCurrentPathProtected, normalizeTargetFilePath } from "../src/policy.ts";
-import type { HarnessKind, PolicyOptions, SafeChainInstallInfo } from "../src/types.ts";
+import type { EnforcementMode, HarnessKind, PolicyOptions, SafeChainInstallInfo } from "../src/types.ts";
 
 /**
  * One case per finding of the December 2026 security review (F1 to F97). `F12` in a comment is the
@@ -47,7 +47,7 @@ function decide(command: string, shell: Shell = "bash", harness: HarnessKind = "
     homeDir: win ? WIN_HOME : HOME, cwd: win ? "D:\\work\\app" : "/work/app", guardRootDir: win ? "D:\\npm\\safe-chain-guard" : GUARD,
     nodeExecPath: win ? "C:\\Program Files\\nodejs\\node.exe" : NODE, ...extra,
   });
-  const out = formatHookOutput(input, decision) as { hookSpecificOutput?: { permissionDecision: Decision } } | null;
+  const out = formatHookOutput(input, decision, extra.mode) as { hookSpecificOutput?: { permissionDecision: Decision } } | null;
   return out?.hookSpecificOutput ? (out.hookSpecificOutput.permissionDecision ?? "review") : "pass";
 }
 
@@ -236,6 +236,65 @@ test("the guard follows the permission mode of the agent", () => {
       assert.equal(decide(command, "bash", "claude", { agentMode }), "deny", `${agentMode}: ${command}`);
       assert.equal(decide(command, "bash", "codex", { agentMode }), "deny", `codex ${agentMode}: ${command}`);
     }
+  }
+});
+
+test("safe mode always asks before what Safe Chain cannot check in full", () => {
+  const risky = ["npx cowsay", "uv run pytest", "npm install github:u/r", "npm create vite", "npm install --prefix /x y", "source .venv/bin/activate && pip install x"];
+  for (const agentMode of [undefined, "default", "auto", "bypassPermissions"]) {
+    for (const command of risky) assert.equal(decide(command, "bash", "claude", { mode: "safe", agentMode }), "ask", `${agentMode}: ${command}`);
+    assert.equal(decide("/usr/bin/npm install x", "bash", "claude", { mode: "safe", agentMode }), "deny");
+    assert.equal(decide("npm test", "bash", "claude", { mode: "safe", agentMode }), "pass");
+  }
+  // Plain installs still follow the agent
+  assert.equal(decide("npm install x", "bash", "claude", { mode: "safe" }), "ask");
+  for (const agentMode of ["auto", "bypassPermissions"]) assert.equal(decide("npm install x", "bash", "claude", { mode: "safe", agentMode }), "allow");
+
+  // Codex hooks cannot ask
+  for (const command of risky) assert.equal(decide(command, "bash", "codex", { mode: "safe" }), "deny", command);
+  assert.equal(decide("npm install x", "bash", "codex", { mode: "safe" }), "allow");
+
+  const antigravity = (command: string, mode: EnforcementMode): unknown =>
+    formatHookOutput(
+      parseHookInput({ toolCall: { name: "run_command", args: { CommandLine: command } } }),
+      evaluateCommand(command, { platform: "linux", shell: "bash", safeChainInfo: POSIX, homeDir: HOME }),
+      mode,
+    )?.decision;
+  assert.equal(antigravity("npx cowsay", "safe"), "ask");
+  assert.equal(antigravity("npm install x", "safe"), "allow");
+  assert.equal(antigravity("npx cowsay", "hybrid"), "allow");
+});
+
+test("safe mode is installed by flag, survives a reinstall and reaches the hook", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "scg-safe-"));
+  try {
+    const cli = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+    const env = { ...process.env, HOME: home, USERPROFILE: home };
+    const run = (args: string[], input = ""): { status: number | null; stdout: string } =>
+      spawnSync(process.execPath, [cli, ...args], { env, input, encoding: "utf8" });
+    const settings = path.join(home, ".claude", "settings.json");
+
+    assert.equal(run(["install", "--claude", "--mode", "saef"]).status, 1);
+    assert.equal(run(["install", "--claude", "--mode"]).status, 1);
+    assert.equal(fs.existsSync(settings), false);
+
+    assert.equal(run(["install", "--claude", "--mode", "safe"]).status, 0);
+    assert.equal(run(["install", "--claude"]).status, 0); // not a terminal: must not wait for an answer
+    assert.match(fs.readFileSync(settings, "utf8"), / --mode safe"/);
+    assert.equal(run(["install", "--claude", "--mode", "hybrid"]).status, 0);
+    assert.doesNotMatch(fs.readFileSync(settings, "utf8"), /--mode/);
+
+    const info = path.join(home, ".safe-chain");
+    const win = process.platform === "win32";
+    fs.mkdirSync(path.join(info, "bin"), { recursive: true });
+    fs.mkdirSync(path.join(info, "shims"));
+    fs.writeFileSync(path.join(info, "bin", win ? "safe-chain.exe" : "safe-chain"), "");
+    for (const tool of ["npm", "npx"]) fs.writeFileSync(path.join(info, "shims", win ? `${tool}.cmd` : tool), "safe-chain");
+    const payload = JSON.stringify({ tool_name: "PowerShell", permission_mode: "bypassPermissions", tool_input: { command: "npx cowsay" } });
+    assert.match(run(["hook", "--harness", "claude", "--mode", "safe"], payload).stdout, /"ask"/);
+    assert.match(run(["hook", "--harness", "claude"], payload).stdout, /"allow"/);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
   }
 });
 

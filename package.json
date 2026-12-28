@@ -37,7 +37,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.ts",
     "doctor": "node dist/cli.js doctor",
-    "fuzz": "node scripts/fuzz-parser.mjs"
+    "fuzz": "node scripts/fuzz-parser.mjs",
+    "mutate": "node scripts/mutate.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.18.0",

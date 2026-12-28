@@ -595,7 +595,8 @@ class Analyzer {
     if (shellArgs.some((a) => a.dynamic) && this.wholeMentionsPm) {
       this.evasions.push(`Script passed to '${exec.text}' cannot be read next to a package manager command.`);
     }
-    if (!found.file && !piped && seg.stdin.length === 0 && !seg.redirects.some((r) => r.op === "<") && !isHelpOrVersionOnly(shellArgs.map((a) => a.text))) {
+    const waits = !found.file && !piped && seg.stdin.length === 0 && !seg.redirects.some((r) => r.op === "<");
+    if (found.staysOpen || (waits && !isHelpOrVersionOnly(shellArgs.map((a) => a.text)))) {
       this.opensInteractiveShell = true;
     }
     return true;

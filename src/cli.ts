@@ -9,12 +9,13 @@ import {
   inferShellFlavor,
   parseHookInput,
 } from "./harnesses.ts";
-import { installHooks, uninstallHooks } from "./installer.ts";
+import { installHooks, uninstallHooks, modeFromAnswer } from "./installer.ts";
 import {
   detectSafeChainInstall,
   evaluateCommand,
   evaluateFileWrite,
 } from "./policy.ts";
+import { createInterface } from "node:readline/promises";
 import type { EnforcementMode, HarnessKind, ShellFlavor } from "./types.ts";
 
 const PM_MENTION_REGEX =
@@ -41,12 +42,25 @@ function getFlagValue(args: string[], flag: string): string | undefined {
 
 function parseMode(args: string[]): EnforcementMode {
   const raw = (getFlagValue(args, "--mode") ?? process.env.SAFE_CHAIN_GUARD_MODE ?? "hybrid").toLowerCase();
-  return raw === "strict" ? "strict" : "hybrid";
+  return raw === "strict" || raw === "safe" ? raw : "hybrid";
 }
 
-/** The mode given on the command line, so that reinstalling does not silently drop strict mode. */
-function parseExplicitMode(args: string[]): EnforcementMode | undefined {
-  return getFlagValue(args, "--mode") ? parseMode(args) : undefined;
+/** `undefined` keeps the mode of the current install, or hybrid on a first one. */
+async function askMode(): Promise<EnforcementMode | undefined> {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    console.log(
+      "When should safe-chain-guard ask you before an install?\n" +
+        "  1) Follow the agent: no extra questions when it runs without prompts (default)\n" +
+        "  2) Safe: also always ask before npx, uv run, git packages and anything else Safe Chain cannot check in full",
+    );
+    for (;;) {
+      const mode = modeFromAnswer(await rl.question("Choose 1 or 2 (Enter keeps your current mode): "));
+      if (mode !== "unknown") return mode;
+    }
+  } finally {
+    rl.close();
+  }
 }
 
 function parseHarness(args: string[]): HarnessKind | undefined {
@@ -84,16 +98,16 @@ function printHelp(): void {
   console.log(`safe-chain-guard — Deterministic PreToolUse guardrail for Aikido Safe Chain
 
 Usage:
-  safe-chain-guard hook [--harness antigravity|claude|codex] [--mode hybrid|strict] [--shell powershell|bash]
+  safe-chain-guard hook [--harness antigravity|claude|codex] [--mode hybrid|safe|strict] [--shell powershell|bash]
       Reads a PreToolUse hook JSON payload from stdin and writes the decision JSON to stdout.
 
-  safe-chain-guard check "<command>" [--harness antigravity|claude|codex] [--mode hybrid|strict] [--shell powershell|bash]
+  safe-chain-guard check "<command>" [--harness antigravity|claude|codex] [--mode hybrid|safe|strict] [--shell powershell|bash]
       Dry-run policy evaluation on a shell command and print the decision.
 
   safe-chain-guard doctor [--json]
       Check Safe Chain binary, shims, POSIX Git Bash shims, non-interactive PATH, and live hooks.
 
-  safe-chain-guard install (--antigravity | --claude | --codex | --all) [--mode hybrid|strict] [--dry-run]
+  safe-chain-guard install (--antigravity | --claude | --codex | --all) [--mode hybrid|safe|strict] [--dry-run]
       Idempotently install PreToolUse shell + file-protection hooks into selected agent harness configs.
 
   safe-chain-guard uninstall (--antigravity | --claude | --codex | --all) [--dry-run]
@@ -188,7 +202,7 @@ async function runHookCommand(args: string[]): Promise<void> {
       safeChainInfo: info,
       ...policyContext,
     });
-    print(formatHookOutput(parsed, decision));
+    print(formatHookOutput(parsed, decision, mode));
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     const deny = formatDenyOutput(
@@ -297,12 +311,26 @@ async function main(): Promise<void> {
       return;
     }
     const cliPath = path.resolve(fileURLToPath(import.meta.url));
-    const results = installHooks({
-      targets,
-      cliPath,
-      mode: parseExplicitMode(rest),
-      dryRun: rest.includes("--dry-run"),
-    });
+    const dryRun = rest.includes("--dry-run");
+    let mode: EnforcementMode | undefined;
+    if (rest.some((a) => /^--mode(?:=|$)/.test(a))) {
+      mode = parseMode(rest);
+      // A typo must not install a weaker mode than the one asked for
+      if (getFlagValue(rest, "--mode")?.toLowerCase() !== mode) {
+        console.error("Unknown --mode. Use hybrid, safe or strict.");
+        process.exitCode = 1;
+        return;
+      }
+    } else if (!dryRun && process.stdin.isTTY && process.stdout.isTTY) {
+      try {
+        mode = await askMode();
+      } catch {
+        console.error("\nCancelled, nothing was installed.");
+        process.exitCode = 1;
+        return;
+      }
+    }
+    const results = installHooks({ targets, cliPath, mode, dryRun });
     for (const r of results) {
       console.log(r.message);
     }
