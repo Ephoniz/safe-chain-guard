@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { lex, type Dialect } from "../src/lexer.ts";
+import { type Dialect, lex } from "../src/lexer.ts";
 
 /**
  * How each shell reads a line, in short form. `[word]` may be followed by q (quoted), d (holds a
@@ -10,16 +10,24 @@ import { lex, type Dialect } from "../src/lexer.ts";
  */
 function show(source: string, dialect: Dialect): string {
   const result = lex(source, dialect);
-  const segments = result.segments.map((s) => [
-    s.precedingOperator && `(${JSON.stringify(s.precedingOperator).slice(1, -1)})`,
-    s.assigns.length > 0 && `${s.assigns.join(",")}=`,
-    s.called && (s.dynamicCall ? "&()" : "&"),
-    ...s.words.map((w) => `[${w.text}]${w.quoted ? "q" : ""}${w.dynamic ? "d" : ""}${w.glob ? "g" : ""}`),
-    ...s.redirects.map((r) => `${r.op}${r.target.text}${r.writesFile ? "!" : ""}`),
-    ...s.stdin.map((x) => `<${JSON.stringify(x)}`),
-    ...s.substitutions.map((x) => `$<${x}>`),
-  ].filter(Boolean).join(" "));
-  return segments.join(" / ") + (result.functions.length > 0 ? ` fn:${result.functions}` : "") + (result.problems.length > 0 ? ` ?${result.problems.join(";")}` : "");
+  const segments = result.segments.map((s) =>
+    [
+      s.precedingOperator && `(${JSON.stringify(s.precedingOperator).slice(1, -1)})`,
+      s.assigns.length > 0 && `${s.assigns.join(",")}=`,
+      s.called && (s.dynamicCall ? "&()" : "&"),
+      ...s.words.map((w) => `[${w.text}]${w.quoted ? "q" : ""}${w.dynamic ? "d" : ""}${w.glob ? "g" : ""}`),
+      ...s.redirects.map((r) => `${r.op}${r.target.text}${r.writesFile ? "!" : ""}`),
+      ...s.stdin.map((x) => `<${JSON.stringify(x)}`),
+      ...s.substitutions.map((x) => `$<${x}>`),
+    ]
+      .filter(Boolean)
+      .join(" "),
+  );
+  return (
+    segments.join(" / ") +
+    (result.functions.length > 0 ? ` fn:${result.functions}` : "") +
+    (result.problems.length > 0 ? ` ?${result.problems.join(";")}` : "")
+  );
 }
 
 const CASES: Record<Dialect, Array<[source: string, read: string]>> = {
@@ -48,24 +56,27 @@ const CASES: Record<Dialect, Array<[source: string, read: string]>> = {
     ["a'b'\"c\"", "[abc]q"],
     ["''", "[]q"],
     ["'a", "[a]q ?unterminated quote"],
-    ["\"a", "[a]q ?unterminated quote"],
+    ['"a', "[a]q ?unterminated quote"],
     ["a\\ b", "[a b]q"],
     ["a\\", "[a]q"],
     ["a\\\nb", "[ab]"],
     ["a\\\r\nb", "[ab]"],
-    ["\"a\\\nb\"", "[ab]q"],
-    ["\"a\\$b\\`\\\"\\\\\\c\"", "[a$b`\"\\\\c]q"],
-    ["$'a\\tb\\x41\\u0042\\103\\'c'", "[a\tbABC'c]q ?$'...' with an escaped quote ends elsewhere in plain sh"],
-    ["$'\\U0001F600\\?\\\"\\q'", "[\ud83d\ude00?\"q]q"],
+    ['"a\\\nb"', "[ab]q"],
+    ['"a\\$b\\`\\"\\\\\\c"', '[a$b`"\\\\c]q'],
+    [
+      "$'a\\tb\\x41\\u0042\\103\\'c'",
+      "[a\tbABC'c]q ?$'...' with an escaped quote ends elsewhere in plain sh",
+    ],
+    ["$'\\U0001F600\\?\\\"\\q'", '[\ud83d\ude00?"q]q'],
     ["$'a", "[a]q ?unterminated quote"],
-    ["$\"a b\"", "[a b]q"],
+    ['$"a b"', "[a b]q"],
     ["\"$'a'\"", "[$'a']q"],
     ["$a $1 $@ $$", "[$a]d [$1]d [$@]d [$$]d"],
-    ["\"$a\"", "[$a]qd"],
+    ['"$a"', "[$a]qd"],
     ["a$", "[a$]"],
     ["$", "[$]"],
     ["$(a b) c", "[$(a b)]d [c] $<a b>"],
-    ["\"$(a \"b)\" c)\"", "[$(a \"b)\" c)]qd $<a \"b)\" c>"],
+    ['"$(a "b)" c)"', '[$(a "b)" c)]qd $<a "b)" c>'],
     ["$(a (b) c)", "[$(a (b) c)]d $<a (b) c>"],
     ["$(a ')' b)", "[$(a ')' b)]d $<a ')' b>"],
     ["$(a \\) b)", "[$(a \\) b)]d $<a \\) b>"],
@@ -79,7 +90,7 @@ const CASES: Record<Dialect, Array<[source: string, read: string]>> = {
     ["${a", "[${a]d ?unterminated ${ }"],
     ["`a \\`b\\`` c", "[`a \\`b\\``]d [c] $<a `b`>"],
     ["`a", "[`a]d $<a> ?unterminated backtick"],
-    ["\"`a`\"", "[`a`]qd $<a>"],
+    ['"`a`"', "[`a`]qd $<a>"],
     ["# a\nb", "(\\n) [b]"],
     ["a #b", "[a]"],
     ["a#b", "[a#b]"],
@@ -106,34 +117,34 @@ const CASES: Record<Dialect, Array<[source: string, read: string]>> = {
     ["a <(b c)", "[a] [<(b c)]d $<b c>"],
     ["a >(b)", "[a] [>(b)]d $<b>"],
     ["a > f b", "[a] [b] >f!"],
-    ["a <<E\nx\nE\nb", "[a] <\"\" <\"x\\n\" / (\\n) [b]"],
-    ["a <<'E'\n$(x)\nE", "[a] <\"\" <\"$(x)\\n\""],
-    ["a <<E\n$(x) `y`\nE", "[a] <\"\" <\"$(x) `y`\\n\" / $<x> / $<y>"],
-    ["a <<-E\n\tx\n\tE\nb", "[a] <\"\" <\"x\\n\" / (\\n) [b]"],
-    ["a <<E b\nx\nE", "[a] [b] <\"\" <\"x\\n\""],
-    ["a <<\"E F\"\nx\nE F", "[a] <\"\" <\"x\\n\""],
-    ["a <<\\E\n$(x)\nE", "[a] <\"\" <\"$(x)\\n\""],
-    ["a <<E\nx", "[a] <\"\" <\"x\\n\" ?unterminated heredoc"],
+    ["a <<E\nx\nE\nb", '[a] <"" <"x\\n" / (\\n) [b]'],
+    ["a <<'E'\n$(x)\nE", '[a] <"" <"$(x)\\n"'],
+    ["a <<E\n$(x) `y`\nE", '[a] <"" <"$(x) `y`\\n" / $<x> / $<y>'],
+    ["a <<-E\n\tx\n\tE\nb", '[a] <"" <"x\\n" / (\\n) [b]'],
+    ["a <<E b\nx\nE", '[a] [b] <"" <"x\\n"'],
+    ['a <<"E F"\nx\nE F', '[a] <"" <"x\\n"'],
+    ["a <<\\E\n$(x)\nE", '[a] <"" <"$(x)\\n"'],
+    ["a <<E\nx", '[a] <"" <"x\\n" ?unterminated heredoc'],
     ["a <<", "[a] ?unreadable heredoc"],
-    ["a <<A <<B\n1\nA\n2\nB", "[a] <\"\" <\"\" <\"1\\n\" <\"2\\n\""],
-    ["a <<E\r\nx\r\nE\r\nb", "[a] <\"\" <\"x\\n\" / (\\n) [b]"],
-    ["a <<<x", "[a] <\"x\""],
-    ["a <<< \"x y\" b", "[a] [b] <\"x y\""],
+    ["a <<A <<B\n1\nA\n2\nB", '[a] <"" <"" <"1\\n" <"2\\n"'],
+    ["a <<E\r\nx\r\nE\r\nb", '[a] <"" <"x\\n" / (\\n) [b]'],
+    ["a <<<x", '[a] <"x"'],
+    ['a <<< "x y" b', '[a] [b] <"x y"'],
     ["a* b? [c] [ [[", "[a*]g [b?]g [[c]]g [[] [[[]"],
     ["{a,b} {1..3} {a} '{a,b}'x", "[{a,b}]g [{1..3}]g [{a}] [{a,b}x]q"],
-    ["\"{a,b}\"", "[{a,b}]q"],
+    ['"{a,b}"', "[{a,b}]q"],
     ["=npm a=b =", "[=npm]d [a=b] [=]"],
     ["a=b c", "[a=b] [c]"],
     ["!", "[!]"],
     ["@a", "[@a]"],
-    ["$(a \"b\\\")\" c) d", "[$(a \"b\\\")\" c)]d [d] $<a \"b\\\")\" c>"],
+    ['$(a "b\\")" c) d', '[$(a "b\\")" c)]d [d] $<a "b\\")" c>'],
     ["${a:-\\{} b", "[${a:-\\{}]d [b]"],
-    ["a <<E; b\n\tx\nE", "[a] <\"\" <\"\\tx\\n\" / (;) [b]"],
+    ["a <<E; b\n\tx\nE", '[a] <"" <"\\tx\\n" / (;) [b]'],
     ["a > f 2>g", "[a] >f! >g!"],
     ["a* >f b", "[a*]g [b] >f!"],
     ["$a>f b", "[$a]d [b] >f!"],
     ["a=$(b); c", "[a=$(b)]d $<b> / (;) [c]"],
-    ["a <<E # x\nb\nE\nc", "[a] <\"\" <\"b\\n\" / (\\n) [c]"],
+    ["a <<E # x\nb\nE\nc", '[a] <"" <"b\\n" / (\\n) [c]'],
   ],
   powershell: [
     ["a b", "[a] [b]"],
@@ -152,18 +163,18 @@ const CASES: Record<Dialect, Array<[source: string, read: string]>> = {
     ["a`\nb", "[a\nb]q"],
     ["'a b' \"c d\"", "[a b]q [c d]q"],
     ["'a''b'", "[a'b]q"],
-    ["\"a\"\"b\"", "[a\"b]q"],
-    ["\"a`\"b\"", "[a\"b]q"],
+    ['"a""b"', '[a"b]q'],
+    ['"a`"b"', '[a"b]q'],
     ["'a", "[a]q ?unterminated quote"],
-    ["\"a", "[a]q ?unterminated quote"],
+    ['"a', "[a]q ?unterminated quote"],
     ["\u2018a b\u2019", "[a b]q"],
     ["\u201ca b\u201d c", "[a b]q [c]"],
     ["\u2013a \u2014b a\u2013b", "[-a] [-b] [a\u2013b]"],
-    ["\"$a\"", "[$a]qd"],
-    ["\"$ a\"", "[$ a]q"],
-    ["\"$(a b)\"", "[$(a b)]qd $<a b>"],
+    ['"$a"', "[$a]qd"],
+    ['"$ a"', "[$ a]q"],
+    ['"$(a b)"', "[$(a b)]qd $<a b>"],
     ["$(a b) c", "[$(a b)]d [c] $<a b>"],
-    ["$(a \"b)\" c)", "[$(a \"b)\" c)]d $<a \"b)\" c>"],
+    ['$(a "b)" c)', '[$(a "b)" c)]d $<a "b)" c>'],
     ["$(a 'b)' c)", "[$(a 'b)' c)]d $<a 'b)' c>"],
     ["$(a `) c)", "[$(a `) c)]d $<a `) c>"],
     ["$(a", "[$(a]d $<a> ?unterminated ( )"],
@@ -224,7 +235,7 @@ const CASES: Record<Dialect, Array<[source: string, read: string]>> = {
     ["a >", "[a] ?redirection without a target"],
     ["a2> f", "[a2] >f!"],
     ["@'\na 'b\n'@ c", "[a 'b]q [c]"],
-    ["@\"\na $(b) c\n\"@ d", "[a $(b) c]qd [d] $<b>"],
+    ['@"\na $(b) c\n"@ d', "[a $(b) c]qd [d] $<b>"],
     ["@'\na", "[a]q ?unterminated here-string"],
     ["@'a'", "[@a]q"],
     ["@\u2018\na\n\u2019@ b", "[a]q [b]"],
@@ -234,7 +245,7 @@ const CASES: Record<Dialect, Array<[source: string, read: string]>> = {
     ["a\\b c", "[a\\b] [c]"],
     ["return a b", "[return] [a] [b]"],
     ["a,b", "[a,b]"],
-    ["$(a \"b`\")\" c) d", "[$(a \"b`\")\" c)]d [d] $<a \"b`\")\" c>"],
+    ['$(a "b`")" c) d', '[$(a "b`")" c)]d [d] $<a "b`")" c>'],
     ["$(a 'b`' c) d", "[$(a 'b`' c)]d [d] $<a 'b`' c>"],
     ["a\n$b = c", "[a] / (\\n) b= [c]"],
     ["a; $b = c", "[a] / (;) b= [c]"],
@@ -242,7 +253,7 @@ const CASES: Record<Dialect, Array<[source: string, read: string]>> = {
     ["a { $b = c }", "[a] / ({) b= [c]"],
     ["'a' & b", "[a]q / (&) [b]"],
     ["`a & b", "[a]q / (&) [b]"],
-    ["\"a\" & b", "[a]q / (&) [b]"],
+    ['"a" & b', "[a]q / (&) [b]"],
     ["$(a) & b", "[$(a)]d $<a> / (&) [b]"],
     ["a $b = c", "[a] [$b]d [=] [c]"],
     ["1> f a", "[a] >f!"],
@@ -259,10 +270,10 @@ const CASES: Record<Dialect, Array<[source: string, read: string]>> = {
     ["a && b || c | d", "[a] / (&&) [b] / (||) [c] / (|) [d]"],
     ["a\nb", "[a] / (\\n) [b]"],
     ["(a) b", "(() [a] / ()) [b]"],
-    ["\"a b\" c", "[a b]q [c]"],
-    ["a\"b c\"d", "[ab cd]q"],
-    ["\"a & b", "[a & b]q"],
-    ["\"a\nb", "[a]q / (\\n) [b]"],
+    ['"a b" c', "[a b]q [c]"],
+    ['a"b c"d', "[ab cd]q"],
+    ['"a & b', "[a & b]q"],
+    ['"a\nb', "[a]q / (\\n) [b]"],
     ["a^&b", "[a&b]q"],
     ["a^", "[a]q"],
     ["a^\nb", "[ab]"],
@@ -284,24 +295,31 @@ const CASES: Record<Dialect, Array<[source: string, read: string]>> = {
     ["'a b'", "['a] [b']"],
     ["#a", "[#a]"],
     ["$a", "[$a]"],
-    ["\"a\nb & c", "[a]q / (\\n) [b] / (&) [c]"],
+    ['"a\nb & c', "[a]q / (\\n) [b] / (&) [c]"],
     ["1>f a", "[a] >f!"],
     ["^", "[]q"],
-    ["a \"\" b", "[a] []q [b]"],
+    ['a "" b', "[a] []q [b]"],
     ["a%", "[a%]"],
   ],
 };
 
 for (const [dialect, cases] of Object.entries(CASES) as Array<[Dialect, Array<[string, string]>]>) {
   test(`${dialect}: quoting, operators, redirections and substitutions`, () => {
-    assert.deepEqual(cases.map(([source]) => [source, show(source, dialect)]), cases);
+    assert.deepEqual(
+      cases.map(([source]) => [source, show(source, dialect)]),
+      cases,
+    );
   });
 }
 
 test("the text of each command is kept as written", () => {
-  const raw = (source: string, dialect: Dialect = "bash"): string[] => lex(source, dialect).segments.map((s) => s.raw);
+  const raw = (source: string, dialect: Dialect = "bash"): string[] =>
+    lex(source, dialect).segments.map((s) => s.raw);
   assert.deepEqual(raw(" a 'b' && c # x\n d>f "), ["a 'b'", "c # x", "d>f"]);
   assert.deepEqual(raw("a; & b c", "powershell"), ["a", "& b c"]);
   assert.deepEqual(raw("a & b", "cmd"), ["a", "b"]);
-  assert.deepEqual(lex("a 'b'c", "bash").segments[0]!.words.map((w) => w.raw), ["a", "'b'c"]);
+  assert.deepEqual(
+    lex("a 'b'c", "bash").segments[0]!.words.map((w) => w.raw),
+    ["a", "'b'c"],
+  );
 });

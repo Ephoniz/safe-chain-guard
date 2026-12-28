@@ -26,10 +26,7 @@ const READY_POSIX_INFO: SafeChainInstallInfo = {
 };
 
 test("toPosixPath converts Windows drive paths for Git Bash", () => {
-  assert.equal(
-    toPosixPath("C:\\Users\\Dwight\\.safe-chain\\shims"),
-    "/c/Users/Dwight/.safe-chain/shims",
-  );
+  assert.equal(toPosixPath("C:\\Users\\Dwight\\.safe-chain\\shims"), "/c/Users/Dwight/.safe-chain/shims");
   assert.equal(toPosixPath("/home/dwight/.safe-chain/bin"), "/home/dwight/.safe-chain/bin");
 });
 
@@ -44,7 +41,11 @@ test("hybrid mode rewrites PowerShell installs to prepend BOTH shims and bin", (
   assert.equal(decision.action, "rewrite");
   assert.ok(decision.rewrittenCommand);
   assert.ok(decision.rewrittenCommand.includes("Remove-Item Function:\\npm -ErrorAction SilentlyContinue;"));
-  assert.ok(decision.rewrittenCommand.includes("C:\\Users\\Dwight\\.safe-chain\\shims;C:\\Users\\Dwight\\.safe-chain\\bin;"));
+  assert.ok(
+    decision.rewrittenCommand.includes(
+      "C:\\Users\\Dwight\\.safe-chain\\shims;C:\\Users\\Dwight\\.safe-chain\\bin;",
+    ),
+  );
   assert.ok(decision.rewrittenCommand.endsWith("npm install dunder-mifflin-ui"));
 });
 

@@ -39,10 +39,23 @@ const INSTALLS: Record<string, string> = {
 test("every command that installs is known, alone and behind another program", () => {
   for (const [tool, list] of Object.entries(INSTALLS)) {
     const lines = words(list).map((verb) => `${verb} x`);
-    assert.deepEqual(calls(tool, lines, (args) => detectSubcommand(tool, args) !== null), []);
+    assert.deepEqual(
+      calls(tool, lines, (args) => detectSubcommand(tool, args) !== null),
+      [],
+    );
     // `setsid npm ci`: only names that are surely an install count there
-    assert.deepEqual(calls(tool, lines, (args) => detectSubcommand(tool, args, true) !== null), []);
-    assert.deepEqual(calls(tool, lines.map((l) => l.toUpperCase()), (args) => detectSubcommand(tool, args) !== null), []);
+    assert.deepEqual(
+      calls(tool, lines, (args) => detectSubcommand(tool, args, true) !== null),
+      [],
+    );
+    assert.deepEqual(
+      calls(
+        tool,
+        lines.map((l) => l.toUpperCase()),
+        (args) => detectSubcommand(tool, args) !== null,
+      ),
+      [],
+    );
   }
   for (const tool of ["npx", "pnpx", "bunx", "uvx", "pipx", "rushx"]) {
     assert.equal(detectSubcommand(tool, ["x"]), "exec", tool);
@@ -66,7 +79,8 @@ const HARMLESS: Record<string, string> = {
   pip: "list show freeze check config cache debug inspect help uninstall hash search completion index",
   pip3: "list show freeze check config cache debug inspect help uninstall hash search completion index",
   uv: "python cache self version tree export publish init remove help format auth generate-shell-completion",
-  poetry: "show run build check config env search shell version about new init publish cache list help export remove source debug",
+  poetry:
+    "show run build check config env search shell version about new init publish cache list help export remove source debug",
   pdm: `show run list config init new info search remove publish cache python use venv plugin fix completion export import outdated`,
   pnpm: "run test why list dev exec-all env recursive init",
   yarn: "run dev build global workspace workspaces set plugin init",
@@ -76,29 +90,52 @@ const HARMLESS: Record<string, string> = {
 
 test("every command that fetches nothing passes, and unknown npm, pip, uv, poetry and pdm commands do not", () => {
   for (const [tool, list] of Object.entries(HARMLESS)) {
-    assert.deepEqual(calls(tool, words(list), (args) => detectSubcommand(tool, args) === null), []);
+    assert.deepEqual(
+      calls(tool, words(list), (args) => detectSubcommand(tool, args) === null),
+      [],
+    );
   }
   for (const tool of ["npm", "pip", "pip3", "uv", "poetry", "pdm"]) {
     assert.equal(detectSubcommand(tool, ["brand-new"]), "brand-new", tool);
     assert.equal(detectSubcommand(tool, ["brand-new"], true), null, tool);
   }
-  for (const tool of ["pnpm", "yarn", "bun", "rush"]) assert.equal(detectSubcommand(tool, ["my-script"]), null, tool);
+  for (const tool of ["pnpm", "yarn", "bun", "rush"])
+    assert.equal(detectSubcommand(tool, ["my-script"]), null, tool);
 });
 
 test("commands that install only with a second word", () => {
   const table: Record<string, [installs: string, harmless: string]> = {
-    npm: ["audit fix|cache add x|pkg set scripts.preinstall=x|init vite|innit vite", "audit|audit signatures|cache clean|pkg get scripts|pkg set name=x|pkg delete scripts.x|run install|run-script ci|run fix"],
-    pnpm: ["env use 22|env add 22|runtime set node|rt use 22|recursive add x|multi install|m update|-r add x", "env list|runtime list|rt ls|recursive run add|m list"],
-    yarn: ["global add x|global upgrade|set version 4|policies set-version|plugin import x|workspace web add x|workspaces focus|workspaces foreach -A add x", "global list|set resolution|policies x|plugin list|workspace web build|workspaces list|workspaces foreach -A run build"],
+    npm: [
+      "audit fix|cache add x|pkg set scripts.preinstall=x|init vite|innit vite",
+      "audit|audit signatures|cache clean|pkg get scripts|pkg set name=x|pkg delete scripts.x|run install|run-script ci|run fix",
+    ],
+    pnpm: [
+      "env use 22|env add 22|runtime set node|rt use 22|recursive add x|multi install|m update|-r add x",
+      "env list|runtime list|rt ls|recursive run add|m list",
+    ],
+    yarn: [
+      "global add x|global upgrade|set version 4|policies set-version|plugin import x|workspace web add x|workspaces focus|workspaces foreach -A add x",
+      "global list|set resolution|policies x|plugin list|workspace web build|workspaces list|workspaces foreach -A run build",
+    ],
     bun: ["pm trust x|pm migrate|init react", "pm ls|pm cache"],
-    uv: ["pip install x|pip sync r.txt|pip compile r.in|tool install x|tool run x|tool upgrade x", "pip list|pip freeze|tool list|tool dir|pip|tool"],
+    uv: [
+      "pip install x|pip sync r.txt|pip compile r.in|tool install x|tool run x|tool upgrade x",
+      "pip list|pip freeze|tool list|tool dir|pip|tool",
+    ],
   };
   for (const [tool, [installs, harmless]] of Object.entries(table)) {
-    assert.deepEqual(calls(tool, installs.split("|"), (args) => detectSubcommand(tool, args) !== null), []);
-    assert.deepEqual(calls(tool, harmless.split("|"), (args) => detectSubcommand(tool, args) === null), []);
+    assert.deepEqual(
+      calls(tool, installs.split("|"), (args) => detectSubcommand(tool, args) !== null),
+      [],
+    );
+    assert.deepEqual(
+      calls(tool, harmless.split("|"), (args) => detectSubcommand(tool, args) === null),
+      [],
+    );
   }
   // The same words mean nothing to another tool
-  for (const line of ["env use", "global add", "plugin import", "pm trust", "workspaces focus"]) assert.equal(detectSubcommand("rush", line.split(" ")), null, line);
+  for (const line of ["env use", "global add", "plugin import", "pm trust", "workspaces focus"])
+    assert.equal(detectSubcommand("rush", line.split(" ")), null, line);
 });
 
 const VALUE_FLAGS: Record<string, string> = {
@@ -135,21 +172,57 @@ BOOLEAN_FLAGS.pip3 = BOOLEAN_FLAGS.pip!;
 
 test("options before the command neither hide an install nor invent one", () => {
   const installVerb = (tool: string): string => (/^pip/.test(tool) ? "install" : "add");
-  const harmlessVerb = (tool: string): string => (/^pip/.test(tool) ? "show" : tool === "uv" ? "remove" : "run");
+  const harmlessVerb = (tool: string): string =>
+    /^pip/.test(tool) ? "show" : tool === "uv" ? "remove" : "run";
   for (const [tool, flags] of Object.entries(VALUE_FLAGS)) {
     const verb = installVerb(tool);
     const f = words(flags);
-    assert.deepEqual(calls(tool, f.map((x) => `${x} value ${verb} y`), (args) => detectSubcommand(tool, args) === verb && subcommandIndex(tool, args) === 2), []);
+    assert.deepEqual(
+      calls(
+        tool,
+        f.map((x) => `${x} value ${verb} y`),
+        (args) => detectSubcommand(tool, args) === verb && subcommandIndex(tool, args) === 2,
+      ),
+      [],
+    );
     // A folder or workspace called "add"
-    assert.deepEqual(calls(tool, f.map((x) => `${x} ${verb} ${harmlessVerb(tool)} y`), (args) => detectSubcommand(tool, args) === null), []);
-    assert.deepEqual(calls(tool, f.filter((x) => x.startsWith("--")).map((x) => `${x}=v ${harmlessVerb(tool)} ${verb}`), (args) => detectSubcommand(tool, args) === null), []);
+    assert.deepEqual(
+      calls(
+        tool,
+        f.map((x) => `${x} ${verb} ${harmlessVerb(tool)} y`),
+        (args) => detectSubcommand(tool, args) === null,
+      ),
+      [],
+    );
+    assert.deepEqual(
+      calls(
+        tool,
+        f.filter((x) => x.startsWith("--")).map((x) => `${x}=v ${harmlessVerb(tool)} ${verb}`),
+        (args) => detectSubcommand(tool, args) === null,
+      ),
+      [],
+    );
   }
   for (const [tool, flags] of Object.entries(BOOLEAN_FLAGS)) {
     const verb = installVerb(tool);
     const f = words(flags);
-    assert.deepEqual(calls(tool, f.map((x) => `${x} ${verb} y`), (args) => detectSubcommand(tool, args) === verb && subcommandIndex(tool, args) === 1), []);
+    assert.deepEqual(
+      calls(
+        tool,
+        f.map((x) => `${x} ${verb} y`),
+        (args) => detectSubcommand(tool, args) === verb && subcommandIndex(tool, args) === 1,
+      ),
+      [],
+    );
     // A script or package called "add"
-    assert.deepEqual(calls(tool, f.map((x) => `${x} ${harmlessVerb(tool)} ${verb}`), (args) => detectSubcommand(tool, args) === null), []);
+    assert.deepEqual(
+      calls(
+        tool,
+        f.map((x) => `${x} ${harmlessVerb(tool)} ${verb}`),
+        (args) => detectSubcommand(tool, args) === null,
+      ),
+      [],
+    );
   }
   // An option nobody knows: its next word may be a value or the command
   assert.equal(detectSubcommand("npm", ["--brand-new", "install", "x"]), "install");
@@ -161,17 +234,32 @@ test("options before the command neither hide an install nor invent one", () => 
   assert.equal(detectSubcommand("npm", ["-", "install"]), "-"); // not an option, not a known command
 
   assert.equal(isHelpOrVersionOnly([]), false);
-  for (const flag of ["-v", "-V", "--version", "-h", "--help"]) assert.equal(isHelpOrVersionOnly([flag]), true);
+  for (const flag of ["-v", "-V", "--version", "-h", "--help"])
+    assert.equal(isHelpOrVersionOnly([flag]), true);
   assert.equal(isHelpOrVersionOnly(["-h", "install"]), false);
 });
 
 test("options and variables that redirect an install", () => {
-  const bad = words(`--registry=x --registry --index-url --extra-index-url --extra-index --index --default-index --find-links --userconfig --globalconfig
+  const bad =
+    words(`--registry=x --registry --index-url --extra-index-url --extra-index --index --default-index --find-links --userconfig --globalconfig
     --config-file --proxy --https-proxy --http-proxy --noproxy --no-proxy --strict-ssl --no-strict-ssl --cafile --ca --cert --client-cert
     --trusted-host --allow-insecure-host --script-shell --node-options --use-yarnrc --safe-chain-skip-minimum-package-age --@s:registry=x --//host/:_auth=x --REGISTRY`);
-  assert.deepEqual(bad.filter((f) => findUnsafeInstallFlag("npm", ["install", f]) !== f), []);
+  assert.deepEqual(
+    bad.filter((f) => findUnsafeInstallFlag("npm", ["install", f]) !== f),
+    [],
+  );
   assert.equal(findUnsafeInstallFlag("npm", ["install", "registry", "--save-dev", "-i", "-f"]), null);
-  for (const flag of ["-ihttps://x", "-i", "-f", "--ind", "--extra-i=x", "--find", "--prox", "--trus", "--python"]) {
+  for (const flag of [
+    "-ihttps://x",
+    "-i",
+    "-f",
+    "--ind",
+    "--extra-i=x",
+    "--find",
+    "--prox",
+    "--trus",
+    "--python",
+  ]) {
     assert.equal(findUnsafeInstallFlag("pip", [flag]), flag);
     assert.equal(findUnsafeInstallFlag("pip3", [flag]), flag);
   }
@@ -179,14 +267,23 @@ test("options and variables that redirect an install", () => {
   assert.equal(findUnsafeInstallFlag("uv", ["--python"]), null);
   assert.equal(findUnsafeInstallFlag("pip", ["-r", "x.txt", "--user"]), null);
 
-  const variables = words(`npm_config_registry NPM_CONFIG_PROXY npm_config_https_proxy npm-config-registry NPM_CONFIG_USERCONFIG NPM_CONFIG_GLOBALCONFIG NPM_CONFIG_SCRIPT_SHELL
+  const variables =
+    words(`npm_config_registry NPM_CONFIG_PROXY npm_config_https_proxy npm-config-registry NPM_CONFIG_USERCONFIG NPM_CONFIG_GLOBALCONFIG NPM_CONFIG_SCRIPT_SHELL
     NPM_CONFIG_NODE_OPTIONS NPM_CONFIG_CAFILE NPM_CONFIG_STRICT_SSL NPM_CONFIG_GIT_X_GIT PIP_INDEX_URL PIP_EXTRA_INDEX_URL PIP_FIND_LINKS PIP_CONFIG_FILE PIP_PROXY
     PIP_TRUSTED_HOST PIP_CERT PIP_PYTHON UV_INDEX UV_INDEX_URL UV_DEFAULT_INDEX UV_EXTRA_INDEX_URL UV_FIND_LINKS UV_CONFIG_FILE UV_INSECURE_HOST YARN_NPM_REGISTRY_SERVER
     YARN_HTTP_PROXY YARN_YARN_PATH YARN_RC_FILENAME BUN_CONFIG_REGISTRY COREPACK_NPM_REGISTRY PDM_PYPI_URL POETRY_REPOSITORIES_X_URL HTTP_PROXY https_proxy ALL_PROXY NO_PROXY
     SAFE_CHAIN_LOGGING AIKIDO_X LD_PRELOAD DYLD_INSERT_LIBRARIES NODE_EXTRA_CA_CERTS NODE_PATH SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE BASH_ENV ENV ZDOTDIR PYTHONPATH
     PYTHONHOME PYTHONSTARTUP GIT_SSH GIT_SSH_COMMAND PKG_EXECPATH`);
-  assert.deepEqual(variables.filter((v) => !isUnsafeInstallVariable(v, "x")), []);
-  assert.deepEqual(words("CI NODE_ENV FOO NPM_CONFIG_LOGLEVEL PIP_NO_CACHE_DIR UV_CACHE_DIR YARN_CACHE_FOLDER").filter((v) => isUnsafeInstallVariable(v, "x")), []);
+  assert.deepEqual(
+    variables.filter((v) => !isUnsafeInstallVariable(v, "x")),
+    [],
+  );
+  assert.deepEqual(
+    words("CI NODE_ENV FOO NPM_CONFIG_LOGLEVEL PIP_NO_CACHE_DIR UV_CACHE_DIR YARN_CACHE_FOLDER").filter((v) =>
+      isUnsafeInstallVariable(v, "x"),
+    ),
+    [],
+  );
   assert.equal(isUnsafeInstallVariable("NODE_OPTIONS", "--max-old-space-size=8192 --no-warnings"), false);
   assert.equal(isUnsafeInstallVariable("NODE_OPTIONS", "--max-old-space-size=8192 --require ./x.js"), true);
 });
@@ -200,7 +297,12 @@ test("settings that would redirect later installs", () => {
     poetry: "source add x y|config repositories.x y|config http-basic.pypi u p",
     pdm: "config pypi.url x",
   };
-  for (const [tool, lines] of Object.entries(bad)) assert.deepEqual(lines.split("|").filter((l) => !changes(tool, l)), [], tool);
+  for (const [tool, lines] of Object.entries(bad))
+    assert.deepEqual(
+      lines.split("|").filter((l) => !changes(tool, l)),
+      [],
+      tool,
+    );
   const fine: Record<string, string> = {
     npm: "config get registry|config list|config set fund false|set fund false|run set registry|test registry|get registry|source add registry",
     yarn: "config get npmRegistryServer|set registry x|config set cacheFolder x",
@@ -208,7 +310,12 @@ test("settings that would redirect later installs", () => {
     poetry: "source show registry|config virtualenvs.create false|add source",
     pdm: "config venv.in_project true",
   };
-  for (const [tool, lines] of Object.entries(fine)) assert.deepEqual(lines.split("|").filter((l) => changes(tool, l)), [], tool);
+  for (const [tool, lines] of Object.entries(fine))
+    assert.deepEqual(
+      lines.split("|").filter((l) => changes(tool, l)),
+      [],
+      tool,
+    );
 });
 
 test("plain installs: exactly what may run without anyone looking", () => {
@@ -223,25 +330,47 @@ test("plain installs: exactly what may run without anyone looking", () => {
     poetry: "install|add x|update|lock|sync|install --no-root",
     pdm: "install|add x|update|sync|lock",
   };
-  for (const [tool, lines] of Object.entries(yes)) assert.deepEqual(lines.split("|").filter((l) => !isSimpleInstall(tool, l.split(" "))), [], tool);
+  for (const [tool, lines] of Object.entries(yes))
+    assert.deepEqual(
+      lines.split("|").filter((l) => !isSimpleInstall(tool, l.split(" "))),
+      [],
+      tool,
+    );
   assert.equal(isSimpleInstall("yarn", []), true);
 
   const no: Record<string, string> = {
     npm: "test|exec x|create x|install ./x|install ../x|install /x|install x/y|install x.tgz|install x.tar|install x.gz|install https://h/x|install git+ssh://h/x|install file:x|install --prefix /x|install --brand-new x|-D install x|install x@npm:y|install x@file:y|install -- x|install",
     pip: "install -r https://h/r.txt|install -r ../r.txt|install -r /etc/r.txt|install -r r.sh|install -r|install x.whl|install x.zip|install x.tar.gz|install x.bz2|install .|install -e .|install -g x|install -f x|install x@git+https://h|install requirements.txt/|install ./r.txt|wheel x|list",
     uv: "pip list|pip uninstall x|pip|run x|tool install x|venv|pip sync ../r.txt|add ./x",
-    npx: "x", rush: "install", cargo: "install x",
+    npx: "x",
+    rush: "install",
+    cargo: "install x",
   };
   no.npm = no.npm!.replace(/\|install$/, "");
-  for (const [tool, lines] of Object.entries(no)) assert.deepEqual(lines.split("|").filter((l) => isSimpleInstall(tool, l.split(" "))), [], tool);
-  for (const tool of ["npm", "pnpm", "bun", "pip", "uv", "poetry", "pdm"]) assert.equal(isSimpleInstall(tool, []), false, tool);
+  for (const [tool, lines] of Object.entries(no))
+    assert.deepEqual(
+      lines.split("|").filter((l) => isSimpleInstall(tool, l.split(" "))),
+      [],
+      tool,
+    );
+  for (const tool of ["npm", "pnpm", "bun", "pip", "uv", "poetry", "pdm"])
+    assert.equal(isSimpleInstall(tool, []), false, tool);
   assert.equal(isSimpleInstall("npm", ["install", "-r"]), true); // only Python tools read a file after -r
 });
 
 test("packages that do not come from a registry are found", () => {
-  const found = words(`https://h/x.tgz http://h/x git+https://h/x git://h/x ssh://h/x file:../x x@https://h/x.tgz x@git+ssh://h/x github:u/r gitlab:u/r
+  const found =
+    words(`https://h/x.tgz http://h/x git+https://h/x git://h/x ssh://h/x file:../x x@https://h/x.tgz x@git+ssh://h/x github:u/r gitlab:u/r
     bitbucket:u/r gist:123 git@h:u/r user/repo user/repo#main`);
-  assert.deepEqual(found.filter((a) => findNonRegistrySource(["install", a]) !== a), []);
-  const fine = words("x @s/x @s/x@1.0 x@^1 requirements/dev.txt req/base.in cfg/a.toml cfg/a.json --prefix=https://h/x -Dgithub:u/r ./x");
-  assert.deepEqual(fine.filter((a) => findNonRegistrySource(["install", a]) !== null), []);
+  assert.deepEqual(
+    found.filter((a) => findNonRegistrySource(["install", a]) !== a),
+    [],
+  );
+  const fine = words(
+    "x @s/x @s/x@1.0 x@^1 requirements/dev.txt req/base.in cfg/a.toml cfg/a.json --prefix=https://h/x -Dgithub:u/r ./x",
+  );
+  assert.deepEqual(
+    fine.filter((a) => findNonRegistrySource(["install", a]) !== null),
+    [],
+  );
 });

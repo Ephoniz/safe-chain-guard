@@ -4,86 +4,149 @@
 // check that is skipped, a missing name in a list...). The test suite runs against it. If the tests
 // still pass, that bug would go unnoticed: the mutant "survived".
 //
-// Usage: npm run mutate -- [--file src/policy.ts] [--sample 200] [--seed 1] [--jobs 4] [--quick]
-// --quick skips the tests that start other programs: faster, with a few more survivors.
+// Usage: npm run mutate -- [--file src/policy.ts] [--sample 200] [--seed 1] [--jobs 4] [--quick] [--count] [--min 85]
+//   --file   one file or folder instead of all of src/
+//   --quick  skip the tests that start other programs: faster, with a few more survivors
+//   --count  only say how many bugs are possible in each file
+//   --min    fail when less than this percentage is caught
 // A survivor is not always a missing test: some changes make no difference to the result.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import ts from "typescript";
+import { seeded } from "./random.mjs";
 
-const flag = (name, fallback) => {
-  const i = process.argv.indexOf(`--${name}`);
-  return i >= 0 ? process.argv[i + 1] : fallback;
-};
 const root = path.resolve(import.meta.dirname, "..");
-const jobs = Number(flag("jobs", Math.max(1, os.availableParallelism())));
-const only = flag("file", "");
-const sample = Number(flag("sample", 0));
-let seed = Number(flag("seed", 1));
-const quick = process.argv.includes("--quick");
+const has = (name) => process.argv.includes(`--${name}`);
+const option = (name, fallback) =>
+  has(name) ? process.argv[process.argv.indexOf(`--${name}`) + 1] : fallback;
+const jobs = Number(option("jobs", os.availableParallelism()));
+const sample = Number(option("sample", 0));
 
-/** Every single-bug variant of a file, as text replacements. */
+const SWAPS = {
+  "&&": "||",
+  "||": "&&",
+  "===": "!==",
+  "!==": "===",
+  "<": "<=",
+  ">": ">=",
+  "<=": "<",
+  ">=": ">",
+};
+const { SyntaxKind } = ts;
+
+/** For each kind of code: the small bugs that can be put in it, as [node, replacement, description]. */
+const BUGS = [
+  (node) => {
+    if (!ts.isIfStatement(node) && !ts.isConditionalExpression(node)) return [];
+    const condition = ts.isIfStatement(node) ? node.expression : node.condition;
+    return [
+      [condition, "true", "condition always true"],
+      [condition, "false", "condition always false"],
+    ];
+  },
+  (node, source) => {
+    if (!ts.isBinaryExpression(node)) return [];
+    const operator = node.operatorToken.getText(source);
+    return SWAPS[operator]
+      ? [[node.operatorToken, SWAPS[operator], `${operator} becomes ${SWAPS[operator]}`]]
+      : [];
+  },
+  (node) => {
+    const removable =
+      ts.isExpressionStatement(node) &&
+      (ts.isCallExpression(node.expression) || ts.isBinaryExpression(node.expression));
+    return removable ? [[node, ";", "statement removed"]] : [];
+  },
+  (node) => {
+    if (!ts.isReturnStatement(node) || !node.expression) return [];
+    if (node.expression.kind === SyntaxKind.TrueKeyword) return [[node.expression, "false", "returns false"]];
+    if (node.expression.kind === SyntaxKind.FalseKeyword) return [[node.expression, "true", "returns true"]];
+    return [];
+  },
+  // One name less in a list: set("npm npx ...")
+  (node, source) => {
+    if (!ts.isCallExpression(node) || !/^(?:set|words)$/.test(node.expression.getText(source))) return [];
+    const [list] = node.arguments;
+    if (!list || !ts.isStringLiteralLike(list)) return [];
+    const words = list.text.split(/\s+/).filter(Boolean);
+    return words.map((word) => [
+      list,
+      JSON.stringify(words.filter((w) => w !== word).join(" ")),
+      `'${word}' missing from the list`,
+    ]);
+  },
+];
+
+const isTypeOnly = (node) =>
+  ts.isTypeNode(node) ||
+  ts.isInterfaceDeclaration(node) ||
+  ts.isTypeAliasDeclaration(node) ||
+  ts.isImportDeclaration(node);
+
+/** Every single-bug variant of a file. */
 function mutantsOf(file) {
   const text = fs.readFileSync(path.join(root, file), "utf8");
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
-  const found = [];
-  const add = (node, replacement, what) => {
-    const start = node.getStart(source);
-    found.push({ file, start, end: node.getEnd(), replacement, what, line: source.getLineAndCharacterOfPosition(start).line + 1 });
-  };
+  const mutants = [];
   const visit = (node) => {
-    if (ts.isTypeNode(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) || ts.isImportDeclaration(node)) return;
-    if (ts.isIfStatement(node) || ts.isConditionalExpression(node)) {
-      const condition = ts.isIfStatement(node) ? node.expression : node.condition;
-      add(condition, "true", "condition always true");
-      add(condition, "false", "condition always false");
-    }
-    if (ts.isBinaryExpression(node)) {
-      const swap = { "&&": "||", "||": "&&", "===": "!==", "!==": "===", "<": "<=", ">": ">=", "<=": "<", ">=": ">" };
-      const operator = node.operatorToken.getText(source);
-      if (swap[operator]) add(node.operatorToken, swap[operator], `${operator} becomes ${swap[operator]}`);
-    }
-    if (ts.isExpressionStatement(node) && (ts.isCallExpression(node.expression) || ts.isBinaryExpression(node.expression))) {
-      add(node, ";", "statement removed");
-    }
-    if (ts.isReturnStatement(node) && node.expression) {
-      const kind = node.expression.kind;
-      if (kind === ts.SyntaxKind.TrueKeyword) add(node.expression, "false", "returns false");
-      if (kind === ts.SyntaxKind.FalseKeyword) add(node.expression, "true", "returns true");
-    }
-    // One name less in a list: set("npm npx ...")
-    if (ts.isCallExpression(node) && node.expression.getText(source) === "set" && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) {
-      const words = node.arguments[0].text.split(/\s+/).filter(Boolean);
-      for (const word of words) {
-        add(node.arguments[0], JSON.stringify(words.filter((w) => w !== word).join(" ")), `'${word}' missing from the list`);
-      }
+    if (isTypeOnly(node)) return;
+    for (const [target, replacement, what] of BUGS.flatMap((bugsIn) => bugsIn(node, source))) {
+      const [start, end] = [target.getStart(source), target.getEnd()];
+      mutants.push({
+        file,
+        start,
+        what,
+        line: source.getLineAndCharacterOfPosition(start).line + 1,
+        before: text.slice(start, end).replace(/\s+/g, " ").slice(0, 110),
+        content: text.slice(0, start) + replacement + text.slice(end),
+      });
     }
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return found.map((m) => ({ ...m, before: text.slice(m.start, m.end).replace(/\s+/g, " ").slice(0, 110), content: text.slice(0, m.start) + m.replacement + text.slice(m.end) }));
+  return mutants;
 }
 
-const files = only ? [only] : ["parser", "lexer", "protected", "tools", "policy", "harnesses", "installer", "cli"].map((f) => `src/${f}.ts`);
+/** Source files under a path. All of them count: a list written by hand forgets new files. */
+function sourceFiles(start) {
+  if (start.endsWith(".ts")) return [start];
+  return fs
+    .readdirSync(path.join(root, start), { recursive: true })
+    .map((f) => path.posix.join(start, String(f).replaceAll("\\", "/")))
+    .filter((f) => f.endsWith(".ts") && !/^src\/(?:index|types)\.ts$/.test(f))
+    .sort();
+}
+
+const files = sourceFiles(option("file", "src"));
 let mutants = files.flatMap(mutantsOf);
 const total = mutants.length;
-if (process.argv.includes("--count")) {
-  for (const f of files) console.log(f, mutants.filter((m) => m.file === f).length);
+if (has("count")) {
+  for (const file of files) console.log(`${file} ${mutants.filter((m) => m.file === file).length}`);
+  console.log(`${total} in all`);
   process.exit(0);
 }
 if (sample > 0 && sample < total) {
-  const random = () => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff);
-  mutants = mutants.map((m) => [random(), m]).sort((a, b) => a[0] - b[0]).slice(0, sample).map(([, m]) => m);
+  const { random } = seeded(Number(option("seed", 1)));
+  mutants = mutants
+    .map((mutant) => ({ mutant, order: random() }))
+    .sort((a, b) => a.order - b.order)
+    .slice(0, sample)
+    .map(({ mutant }) => mutant);
 }
 
-const tests = fs.readdirSync(path.join(root, "test")).filter((f) => f.endsWith(".test.ts")).map((f) => `test/${f}`);
-/** True when every test passes. Stops at the first failure. An endless loop counts as caught. */
+const tests = fs
+  .readdirSync(path.join(root, "test"))
+  .filter((f) => f.endsWith(".test.ts") && f !== "structure.test.ts") // style, not behaviour
+  .map((f) => `test/${f}`);
 const running = new Set();
-const run = (dir, args, seconds) =>
-  new Promise((resolve) => {
-    const child = spawn(process.execPath, ["--max-old-space-size=1024", "--test", "--test-reporter=tap", ...args, ...tests], { cwd: dir, stdio: ["ignore", "pipe", "ignore"] });
+
+/** True when every test passes. Stops at the first failure. An endless loop counts as caught. */
+function run(folder, args, seconds) {
+  return new Promise((resolve) => {
+    const command = ["--max-old-space-size=1024", "--test", "--test-reporter=tap", ...args, ...tests];
+    const child = spawn(process.execPath, command, { cwd: folder, stdio: ["ignore", "pipe", "ignore"] });
     running.add(child);
     const timer = setTimeout(() => child.kill("SIGKILL"), seconds * 1000);
     let failed = false;
@@ -98,12 +161,20 @@ const run = (dir, args, seconds) =>
       resolve(code === 0 && !failed);
     });
   });
+}
+
 // The quick tests catch most bugs. Only what they miss needs the slow ones, which start other programs.
-const isolation = Number(process.versions.node.split(".")[0]) >= 23 ? "--test-isolation=none" : "--experimental-test-isolation=none";
-const runTests = async (dir) => (await run(dir, [isolation, "--test-skip-pattern=/CLI|hostile input|safe mode is installed|payloads/"], 10)) && (quick || run(dir, [], 60));
+const SLOW_TESTS = "--test-skip-pattern=/CLI|hostile input|safe mode is installed|payloads/";
+const nodeMajor = Number(process.versions.node.split(".")[0]);
+const ONE_PROCESS = nodeMajor >= 23 ? "--test-isolation=none" : "--experimental-test-isolation=none";
+async function testsPass(folder) {
+  if (!(await run(folder, [ONE_PROCESS, SLOW_TESTS], 15))) return false;
+  return has("quick") || run(folder, [], 90);
+}
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "scg-mutate-"));
 const survivors = [];
+let done = 0;
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => {
     for (const child of running) child.kill("SIGKILL"); // one may be in an endless loop
@@ -111,21 +182,24 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     process.exit(130);
   });
 }
-let done = 0;
+
 async function worker(id) {
-  const dir = path.join(work, String(id));
+  const folder = path.join(work, String(id));
   for (const item of ["src", "test", "scripts", "package.json", "hooks.json", "plugin.json", "README.md"]) {
-    if (fs.existsSync(path.join(root, item))) fs.cpSync(path.join(root, item), path.join(dir, item), { recursive: true });
+    fs.cpSync(path.join(root, item), path.join(folder, item), { recursive: true });
   }
-  if (id === 0 && !(await runTests(dir))) throw new Error("The tests fail without any mutation. Fix that first.");
+  if (id === 0 && !(await testsPass(folder))) {
+    throw new Error("The tests fail without any mutation. Fix that first.");
+  }
   while (mutants.length > 0) {
     const mutant = mutants.pop();
-    const target = path.join(dir, mutant.file);
+    const target = path.join(folder, mutant.file);
     const original = fs.readFileSync(target, "utf8");
     fs.writeFileSync(target, mutant.content);
-    if (await runTests(dir)) survivors.push(mutant);
+    if (await testsPass(folder)) survivors.push(mutant);
     fs.writeFileSync(target, original);
-    if (++done % 50 === 0) console.error(`${done} done, ${survivors.length} survived`);
+    done++;
+    if (done % 50 === 0) console.error(`${done} done, ${survivors.length} survived`);
   }
 }
 
@@ -136,4 +210,11 @@ try {
 }
 survivors.sort((a, b) => a.file.localeCompare(b.file) || a.start - b.start);
 for (const m of survivors) console.log(`${m.file}:${m.line}  ${m.what}: ${m.before}`);
-console.log(`\n${done} bugs tried (of ${total} possible): ${done - survivors.length} caught, ${survivors.length} survived.`);
+console.log(
+  `\n${done} bugs tried (of ${total} possible): ${done - survivors.length} caught, ${survivors.length} survived.`,
+);
+const caught = (100 * (done - survivors.length)) / Math.max(done, 1);
+if (caught < Number(option("min", 0))) {
+  console.log(`That is ${caught.toFixed(1)}%, less than the ${option("min", 0)}% required.`);
+  process.exitCode = 1;
+}

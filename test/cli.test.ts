@@ -5,7 +5,14 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { getConfigPath, installHooks, isGuardHookCommand, modeFromAnswer, quotePathArg, uninstallHooks } from "../src/installer.ts";
+import {
+  getConfigPath,
+  installHooks,
+  isGuardHookCommand,
+  modeFromAnswer,
+  quotePathArg,
+  uninstallHooks,
+} from "../src/installer.ts";
 import type { HarnessKind } from "../src/types.ts";
 
 const CLI = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
@@ -13,18 +20,30 @@ const WIN = process.platform === "win32";
 const AGENTS: HarnessKind[] = ["antigravity", "claude", "codex"];
 
 /** A home folder with a fake Safe Chain, and the real command line run inside it. */
-function withHome(run: (home: string, cli: (args: string[], input?: unknown) => { status: number | null; out: string; err: string }) => void): void {
+function withHome(
+  run: (
+    home: string,
+    cli: (args: string[], input?: unknown) => { status: number | null; out: string; err: string },
+  ) => void,
+): void {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "scg-cli-"));
   try {
     const root = path.join(home, ".safe-chain");
     for (const d of ["bin", "shims"]) fs.mkdirSync(path.join(root, d), { recursive: true });
     fs.writeFileSync(path.join(root, "bin", WIN ? "safe-chain.exe" : "safe-chain"), "");
-    for (const tool of ["npm", "npx"]) fs.writeFileSync(path.join(root, "shims", WIN ? `${tool}.cmd` : tool), "safe-chain");
+    for (const tool of ["npm", "npx"])
+      fs.writeFileSync(path.join(root, "shims", WIN ? `${tool}.cmd` : tool), "safe-chain");
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home };
     delete env.SAFE_CHAIN_GUARD_MODE;
     delete env.SAFE_CHAIN_GUARD_SHELL;
     run(home, (args, input = "") => {
-      const res = spawnSync(process.execPath, [CLI, ...args], { env, cwd: home, input: typeof input === "string" ? input : JSON.stringify(input), encoding: "utf8", timeout: 60_000 });
+      const res = spawnSync(process.execPath, [CLI, ...args], {
+        env,
+        cwd: home,
+        input: typeof input === "string" ? input : JSON.stringify(input),
+        encoding: "utf8",
+        timeout: 60_000,
+      });
       return { status: res.status, out: res.stdout, err: res.stderr };
     });
   } finally {
@@ -81,7 +100,10 @@ test("CLI: help, unknown commands and doctor", () => {
   // Without Safe Chain it must not look healthy
   const empty = fs.mkdtempSync(path.join(os.tmpdir(), "scg-empty-"));
   try {
-    const res = spawnSync(process.execPath, [CLI, "doctor"], { env: { ...process.env, HOME: empty, USERPROFILE: empty }, encoding: "utf8" });
+    const res = spawnSync(process.execPath, [CLI, "doctor"], {
+      env: { ...process.env, HOME: empty, USERPROFILE: empty },
+      encoding: "utf8",
+    });
     assert.equal(res.status, 1);
   } finally {
     fs.rmSync(empty, { recursive: true, force: true });
@@ -95,12 +117,21 @@ test("CLI: check reports the decision and exits with 2 on a denial", () => {
       return { status: res.status, json: JSON.parse(res.out) as Record<string, unknown> };
     };
     const ok = check("npm", "install", "x", "--shell", "powershell", "--harness", "claude", "--mode", "safe");
-    assert.deepEqual([ok.status, ok.json.command, ok.json.action, ok.json.mode, ok.json.shell], [0, "npm install x", "rewrite", "safe", "powershell"]);
+    assert.deepEqual(
+      [ok.status, ok.json.command, ok.json.action, ok.json.mode, ok.json.shell],
+      [0, "npm install x", "rewrite", "safe", "powershell"],
+    );
     const denied = check("/usr/bin/npm install x");
     assert.deepEqual([denied.status, denied.json.action, denied.json.mode], [2, "deny", "hybrid"]);
     assert.equal(check("--shell=powershell", "ls").json.shell, "powershell");
 
-    for (const [name, shell] of [["pwsh", "powershell"], ["powershell", "powershell"], ["bash", "bash"], ["sh", "bash"], ["posix", "bash"]]) {
+    for (const [name, shell] of [
+      ["pwsh", "powershell"],
+      ["powershell", "powershell"],
+      ["bash", "bash"],
+      ["sh", "bash"],
+      ["posix", "bash"],
+    ]) {
       assert.equal(check("ls", "--shell", name!).json.shell, shell);
     }
     const byDefault = WIN ? "powershell" : "bash";
@@ -122,14 +153,28 @@ test("CLI: every kind of hook payload gets the right answer", () => {
       assert.equal(res.status, 0);
       return res.out;
     };
-    const batch = (commands: unknown[]): string => hook({ toolCall: { name: "mcp_agy-fast_fast_run_checks", args: { commands } } }, "--harness", "antigravity", "--shell", "bash");
+    const batch = (commands: unknown[]): string =>
+      hook(
+        { toolCall: { name: "mcp_agy-fast_fast_run_checks", args: { commands } } },
+        "--harness",
+        "antigravity",
+        "--shell",
+        "bash",
+      );
     assert.equal(batch([{ command: "npm test" }, { command: "ls" }]), "");
-    assert.match(batch([{ command: "npm test" }, { command: "npm install x" }]), /"deny".*inside batch.*run_command/);
+    assert.match(
+      batch([{ command: "npm test" }, { command: "npm install x" }]),
+      /"deny".*inside batch.*run_command/,
+    );
     assert.match(batch([{ command: "npm install x" }]), /"deny".*inside batch/); // one command, still a batch
-    assert.match(batch([{ command: "ls" }, { command: "/usr/bin/npm install x" }]), /"deny".*Direct package manager path/);
+    assert.match(
+      batch([{ command: "ls" }, { command: "/usr/bin/npm install x" }]),
+      /"deny".*Direct package manager path/,
+    );
 
     // A tool with both a file and a command: neither may hide the other
-    const both = (file: string, command: string): string => hook({ tool_name: "Odd", tool_input: { file_path: file, command } }, "--harness", "claude");
+    const both = (file: string, command: string): string =>
+      hook({ tool_name: "Odd", tool_input: { file_path: file, command } }, "--harness", "claude");
     assert.match(both("~/.safe-chain/x", "ls"), /"deny".*protected/);
     assert.match(both("a.ts", "/usr/bin/npm install x"), /"deny".*Direct/);
     assert.equal(both("a.ts", "ls"), "");
@@ -147,7 +192,10 @@ test("CLI: every kind of hook payload gets the right answer", () => {
     const install = { tool_name: "Bash", tool_input: { command: "npm install x" } };
     assert.match(hook(install, "--harness", "codex", "--shell", "powershell"), /"allow"/);
     assert.match(hook(install, "--harness=claude", "--shell", "powershell"), /"ask"/);
-    assert.match(hook(install, "--harness", "claude", "--shell", "powershell", "--mode", "strict"), /"deny".*Strict mode/);
+    assert.match(
+      hook(install, "--harness", "claude", "--shell", "powershell", "--mode", "strict"),
+      /"deny".*Strict mode/,
+    );
   });
 });
 
@@ -155,7 +203,8 @@ test("installer: other settings survive, and broken files are not overwritten", 
   withHome((home) => {
     const cliPath = path.join(home, "safe-chain-guard", "dist", "cli.js");
     const file = getConfigPath("claude", home);
-    const install = (extra: object = {}) => installHooks({ targets: ["claude"], cliPath, homeDir: home, ...extra });
+    const install = (extra: object = {}) =>
+      installHooks({ targets: ["claude"], cliPath, homeDir: home, ...extra });
     fs.mkdirSync(path.dirname(file), { recursive: true });
 
     for (const broken of ["[]", "null", "7", '"text"', "{oops"]) {
@@ -168,7 +217,11 @@ test("installer: other settings survive, and broken files are not overwritten", 
 
     const mine = { matcher: "Bash", hooks: [{ type: "command", command: "mine" }] };
     const odd = [null, 7, {}, { hooks: 7 }, { hooks: [null, 7, {}] }];
-    const before = { env: { A: "1" }, note: "run dist/cli.js hook --harness claude --mode strict", hooks: { PreToolUse: [mine, ...odd], Stop: [mine] } };
+    const before = {
+      env: { A: "1" },
+      note: "run dist/cli.js hook --harness claude --mode strict",
+      hooks: { PreToolUse: [mine, ...odd], Stop: [mine] },
+    };
     const text = JSON.stringify(before);
     fs.writeFileSync(file, text);
     const dry = install({ dryRun: true });
@@ -204,22 +257,44 @@ test("installer: each agent gets its own hooks, and uninstalling twice is harmle
       assert.equal(fs.existsSync(getConfigPath(agent, home)), false);
     }
     const results = installHooks({ targets: AGENTS, cliPath, homeDir: home, platform: "linux" });
-    assert.deepEqual(results.map((r) => r.harness), AGENTS);
+    assert.deepEqual(
+      results.map((r) => r.harness),
+      AGENTS,
+    );
     assert.match(results[0]!.message, /^Installed Antigravity/);
     assert.doesNotMatch(results[1]!.message, /\/hooks/);
     assert.match(results[2]!.message, /^Installed Codex CLI .*approve them/);
 
     type Group = { matcher: string; hooks: Array<{ onFailure?: string }> };
-    const groups = (agent: HarnessKind): Group[] => (JSON.parse(fs.readFileSync(getConfigPath(agent, home), "utf8")) as { hooks: { PreToolUse: Group[] } }).hooks.PreToolUse;
-    assert.deepEqual(groups("claude").map((g) => g.matcher), ["Bash|PowerShell|Monitor", "Write|Edit|MultiEdit|NotebookEdit"]);
-    assert.deepEqual(groups("claude").map((g) => g.hooks[0]!.onFailure), ["block", "block"]);
-    assert.deepEqual(groups("codex").map((g) => g.matcher), ["Bash", "apply_patch"]);
-    assert.deepEqual(groups("codex").map((g) => g.hooks[0]!.onFailure), [undefined, undefined]); // Codex rejects unknown fields
+    const groups = (agent: HarnessKind): Group[] =>
+      (JSON.parse(fs.readFileSync(getConfigPath(agent, home), "utf8")) as { hooks: { PreToolUse: Group[] } })
+        .hooks.PreToolUse;
+    assert.deepEqual(
+      groups("claude").map((g) => g.matcher),
+      ["Bash|PowerShell|Monitor", "Write|Edit|MultiEdit|NotebookEdit"],
+    );
+    assert.deepEqual(
+      groups("claude").map((g) => g.hooks[0]!.onFailure),
+      ["block", "block"],
+    );
+    assert.deepEqual(
+      groups("codex").map((g) => g.matcher),
+      ["Bash", "apply_patch"],
+    );
+    assert.deepEqual(
+      groups("codex").map((g) => g.hooks[0]!.onFailure),
+      [undefined, undefined],
+    ); // Codex rejects unknown fields
 
     const agy = getConfigPath("antigravity", home);
     const text = fs.readFileSync(agy, "utf8");
     assert.match(uninstallHooks(["antigravity"], home, true)[0]!.message, /Would remove/);
-    installHooks({ targets: ["antigravity"], cliPath: "/other/safe-chain-guard/cli.js", homeDir: home, dryRun: true });
+    installHooks({
+      targets: ["antigravity"],
+      cliPath: "/other/safe-chain-guard/cli.js",
+      homeDir: home,
+      dryRun: true,
+    });
     assert.equal(fs.readFileSync(agy, "utf8"), text);
     for (const agent of AGENTS) {
       assert.equal(uninstallHooks([agent], home)[0]!.changed, true);
@@ -227,7 +302,13 @@ test("installer: each agent gets its own hooks, and uninstalling twice is harmle
       assert.deepEqual([again.length, again[0]!.changed], [1, false]);
       assert.match(again[0]!.message, /^Skipped/);
     }
-    for (const content of ["{}", '{"hooks":[]}', '{"hooks":null}', '{"hooks":{}}', '{"hooks":{"PreToolUse":7}}']) {
+    for (const content of [
+      "{}",
+      '{"hooks":[]}',
+      '{"hooks":null}',
+      '{"hooks":{}}',
+      '{"hooks":{"PreToolUse":7}}',
+    ]) {
       fs.writeFileSync(getConfigPath("codex", home), content);
       assert.match(uninstallHooks(["codex"], home)[0]!.message, /no PreToolUse hooks/);
       assert.equal(fs.readFileSync(getConfigPath("codex", home), "utf8"), content);
@@ -241,7 +322,8 @@ test("installer: Git Bash shims are made on Windows, for Claude Code only", () =
     const root = path.join(home, ".safe-chain");
     const posix = path.join(root, "posix-shims");
     const install = (platform: NodeJS.Platform, target: HarnessKind, dryRun = false): string =>
-      installHooks({ targets: [target], cliPath, homeDir: home, platform, dryRun, nodeExecPath: "/node" })[0]!.message;
+      installHooks({ targets: [target], cliPath, homeDir: home, platform, dryRun, nodeExecPath: "/node" })[0]!
+        .message;
     fs.writeFileSync(path.join(root, "bin", "safe-chain.exe"), "");
 
     assert.doesNotMatch(install("linux", "claude"), /POSIX/);
@@ -260,7 +342,16 @@ test("installer: Git Bash shims are made on Windows, for Claude Code only", () =
 });
 
 test("installer: the answer to the question picks the mode", () => {
-  const answers = { "": undefined, " ": undefined, "1": "hybrid", " 2 ": "safe", "3": "unknown", y: "unknown", "12": "unknown", toString: "unknown" };
+  const answers = {
+    "": undefined,
+    " ": undefined,
+    "1": "hybrid",
+    " 2 ": "safe",
+    "3": "unknown",
+    y: "unknown",
+    "12": "unknown",
+    toString: "unknown",
+  };
   for (const [answer, mode] of Object.entries(answers)) assert.equal(modeFromAnswer(answer), mode, answer);
 });
 
@@ -277,10 +368,15 @@ test("installer: a settings file keeps its permissions", { skip: WIN }, () => {
 
 test("installer: paths that a shell would expand are refused", () => {
   assert.equal(quotePathArg("/a b/c"), '"/a b/c"');
-  for (const bad of ["/a$b", "/a`b", "/a%b", "/a\nb", "/a\rb"]) assert.throws(() => quotePathArg(bad), /Unsafe/);
+  for (const bad of ["/a$b", "/a`b", "/a%b", "/a\nb", "/a\rb"])
+    assert.throws(() => quotePathArg(bad), /Unsafe/);
   for (const [command, ours] of [
-    ['"node" "/x/safe-chain-guard/dist/cli.js" hook', true], ['"node" "/x/dist/cli.js" hook --harness codex', true],
-    ['"node" "/x/dist/cli.js" hook --harness other', false], ["node other.js", false], [undefined, false], [7, false],
+    ['"node" "/x/safe-chain-guard/dist/cli.js" hook', true],
+    ['"node" "/x/dist/cli.js" hook --harness codex', true],
+    ['"node" "/x/dist/cli.js" hook --harness other', false],
+    ["node other.js", false],
+    [undefined, false],
+    [7, false],
   ] as const) {
     assert.equal(isGuardHookCommand(command), ours, String(command));
   }

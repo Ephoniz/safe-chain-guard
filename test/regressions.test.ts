@@ -39,7 +39,13 @@ interface Outcome {
 /** Run the full payload -> policy -> output path. */
 function hook(
   command: string,
-  opts: { harness?: HarnessKind; tool?: string; win?: boolean; mode?: EnforcementMode; pathProtected?: boolean } = {},
+  opts: {
+    harness?: HarnessKind;
+    tool?: string;
+    win?: boolean;
+    mode?: EnforcementMode;
+    pathProtected?: boolean;
+  } = {},
 ): Outcome {
   const harness = opts.harness ?? "claude";
   const platform = opts.win ? "win32" : "linux";
@@ -76,13 +82,22 @@ function withTempHome(run: (home: string) => void): void {
 test("Claude Code's PowerShell tool gets a PowerShell rewrite, not a Bash one", () => {
   const out = hook("npm install express", { tool: "PowerShell", win: true });
   assert.equal(out.decision, "ask");
-  assert.match(out.command!, /^Remove-Item Function:\\npm .*\$env:PATH = "C:\\Users\\Pam\\\.safe-chain\\shims;/);
+  assert.match(
+    out.command!,
+    /^Remove-Item Function:\\npm .*\$env:PATH = "C:\\Users\\Pam\\\.safe-chain\\shims;/,
+  );
 
   assert.match(hook("npm install express", { win: true }).command!, /posix-shims/);
-  assert.equal(hook('& "C:\\Program Files\\nodejs\\npm.cmd" install x', { tool: "PowerShell", win: true }).decision, "deny");
+  assert.equal(
+    hook('& "C:\\Program Files\\nodejs\\npm.cmd" install x', { tool: "PowerShell", win: true }).decision,
+    "deny",
+  );
 
   // pwsh on Linux/macOS separates PATH entries with ":"
-  assert.match(hook("npm install express", { tool: "PowerShell" }).command!, /shims:\/home\/pam\/\.safe-chain\/bin:"/);
+  assert.match(
+    hook("npm install express", { tool: "PowerShell" }).command!,
+    /shims:\/home\/pam\/\.safe-chain\/bin:"/,
+  );
 });
 
 test("Claude install covers every shell tool, fails closed, and doctor flags v0.1.0 matchers", () => {
@@ -131,7 +146,10 @@ test("common output redirections no longer block a plain install", () => {
     assert.equal(out.decision, "ask", cmd);
     assert.ok(out.command!.endsWith(cmd), cmd);
   }
-  assert.equal(hook("npm install express *>&1 | Select-Object -Last 5", { tool: "PowerShell", win: true }).decision, "ask");
+  assert.equal(
+    hook("npm install express *>&1 | Select-Object -Last 5", { tool: "PowerShell", win: true }).decision,
+    "ask",
+  );
   assert.equal(hook("npm install express 2>&1", { harness: "codex" }).decision, "allow");
 });
 
@@ -167,7 +185,10 @@ test("splitAndTokenize drops redirections but keeps quoted and escaped text", ()
 test("virtualenv installs are wrapped after activation", () => {
   const bash = hook("cd api && source .venv/bin/activate && pip install requests");
   assert.equal(bash.decision, "ask");
-  assert.match(bash.command!, /^cd api && source \.venv\/bin\/activate && \{ unset -f pip [^;]*; \} && export PATH=.*&& pip install requests$/);
+  assert.match(
+    bash.command!,
+    /^cd api && source \.venv\/bin\/activate && \{ unset -f pip [^;]*; \} && export PATH=.*&& pip install requests$/,
+  );
 
   const ps = hook(".venv\\Scripts\\Activate.ps1; pip install requests", { tool: "PowerShell", win: true });
   assert.equal(ps.decision, "ask");

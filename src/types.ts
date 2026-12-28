@@ -7,6 +7,7 @@ export type HarnessKind = "antigravity" | "claude" | "codex";
  */
 export type EnforcementMode = "hybrid" | "safe" | "strict";
 
+/** How the command must be read and wrapped. */
 export type ShellFlavor = "powershell" | "bash";
 
 export type BypassKind =
@@ -17,81 +18,82 @@ export type BypassKind =
   | "unshimmed_binary"
   | "evasive_construct";
 
+/** One command of a line. `a && b | c` has three. */
 export interface ParsedSegment {
   /** Raw text of this command segment. */
   raw: string;
-  /** Tokenized arguments (quotes stripped, shell operators split). */
+  /** The words, without their quotes. */
   tokens: string[];
-  /** Leading env assignments like FOO=bar stripped before executable. */
+  /** Variables set only for this command: the `FOO=bar` in `FOO=bar npm test`. */
   envAssignments: string[];
-  /** Executable token in command position (or empty if assignment-only). */
+  /** The program, or empty when the segment only sets variables. */
   executable: string;
-  /** Arguments following the executable token. */
   args: string[];
-  /** Operator that preceded this segment (e.g. "|", "&&", ";", or ""). */
+  /** What stands between this segment and the one before it: `|`, `&&`, `;`, or empty. */
   precedingOperator: string;
 }
 
+/** A package manager call that fetches packages. */
 export interface PackageInvocation {
-  /** Normalized package manager tool name (e.g. "npm", "pip", "uv"). */
+  /** The package manager that ends up doing the work: `npm`, `pip`, `uv`. */
   tool: string;
-  /** Exact executable basename resolved on PATH (e.g. "python", "py", "pip3.12", "corepack", "npm"). */
+  /** The program that is looked up on PATH, which can be another one: `python`, `py`, `corepack`. */
   actualBinary: string;
-  /** Raw executable token as written in the command. */
+  /** The program as written in the command. */
   rawExecutable: string;
-  /** Detected package-fetching subcommand (e.g. "install", "add", "dlx"). */
+  /** What makes it an install: `add`, `dlx`, `audit fix`. */
   subcommand: string;
-  /** Original segment text. */
+  /** The text of the whole segment. */
   segment: string;
-  /** True if invoked via an explicit bypass mechanism (absolute path, \npm, command npm). */
+  /** Written so that the shims cannot catch it: `/usr/bin/npm`, `\npm`, `command npm`. */
   isExplicitBypass: boolean;
-  /** Specific bypass category when isExplicitBypass is true. */
   bypassKind?: BypassKind;
-  /** Human-readable detail for the bypass finding. */
+  /** The explanation for the agent. */
   bypassReason?: string;
 }
 
+/** What the parser found in a command. */
 export interface CommandAnalysis {
-  /** All parsed command segments (including unwrapped nested shell strings). */
+  /** Every command in the line, also those inside `bash -c "..."`. */
   segments: ParsedSegment[];
-  /** Detected package-manager invocations requiring safe-chain coverage. */
+  /** The installs. Safe Chain has to see each of them. */
   invocations: PackageInvocation[];
-  /** Explicit tampering attempts targeting Safe Chain or safe-chain-guard. */
+  /** Attempts to change Safe Chain, the hooks or the registry settings. */
   tamperingReasons: string[];
-  /** Unmodeled / evasive shell constructs detected (inverted default). */
+  /** What could hide an install from us. A construct that we cannot read counts as one. */
   evasionReasons: string[];
   /** What the person approving the command should know. */
   warnings: string[];
-  /** True ONLY when EVERY segment is a pure package install or safe `cd`. */
+  /** Nothing else is in the line, apart from `cd`. */
   isPurePackageCommand: boolean;
-  /** True when all non-PM segments are strictly safe read-only output pipe sinks (M1). */
+  /** Any other command in the line only filters the output of an install: `npm ci | tail -5`. */
   isPureWithSafeOutputPipe: boolean;
   /** A plain install from the default registry: Safe Chain checks all of it, and nothing else runs. */
   isSimpleInstall: boolean;
   /** Starts a shell or REPL that later takes input no hook can see (Codex `write_stdin`). */
   opensInteractiveShell: boolean;
-  /** True if command nesting exceeded MAX_DEPTH (fail-closed signal). */
+  /** Shells inside shells, deeper than we follow. Such a command is denied. */
   depthExceeded: boolean;
 }
 
+/** What there is of Safe Chain on this computer. */
 export interface SafeChainInstallInfo {
-  /** Whether ~/.safe-chain/bin/safe-chain(.exe) exists. */
+  /** There is a `safe-chain` program in `binDir`. */
   hasBinary: boolean;
-  /** Whether ~/.safe-chain/shims exists and contains shim files. */
+  /** There are shims in `shimsDir`. */
   hasShims: boolean;
-  /** Absolute path to the safe-chain bin directory. */
+  /** `~/.safe-chain/bin` */
   binDir: string;
-  /** Absolute path to the safe-chain shims directory. */
+  /** `~/.safe-chain/shims` */
   shimsDir: string;
-  /** Absolute path to extensionless POSIX shims directory on Windows (for Git Bash / MSYS2, B2). */
+  /** `~/.safe-chain/posix-shims`: the shims that Git Bash uses on Windows, made by this guard. */
   posixShimsDir: string;
-  /** Whether extensionless POSIX shims exist in posixShimsDir. */
   hasPosixShims: boolean;
-  /** Names present in posixShimsDir. */
+  /** The tools in `posixShimsDir`. */
   posixShims?: string[];
-  /** Absolute path to the safe-chain executable, if found. */
+  /** The `safe-chain` program, when there is one. */
   binaryPath?: string;
-  /** Available shim base names (lowercased, without .cmd/.ps1). */
+  /** The tools in `shimsDir`, in lower case and without `.cmd` or `.ps1`. */
   availableShims: string[];
 }
 
@@ -99,18 +101,18 @@ export interface PolicyOptions {
   mode?: EnforcementMode;
   platform?: NodeJS.Platform;
   shell?: ShellFlavor;
+  /** Found on disk when it is not given. */
   safeChainInfo?: SafeChainInstallInfo;
-  /** Whether shims + bin are already verified ahead of real binaries in the current PATH. */
+  /** Skip the check of PATH: the caller knows whether the shims come first. */
   pathAlreadyProtected?: boolean;
-  /** Guard install root directory for self-protection checks. */
+  /** Folder of this guard, which agents may not change. */
   guardRootDir?: string;
-  /** Node executable that the hook commands start. */
+  /** The Node.js that runs the hooks, which agents may not replace. */
   nodeExecPath?: string;
-  /** User home directory for self-protection checks. */
   homeDir?: string;
-  /** Agent working directory from hook payload (H1 relative path resolution). */
+  /** Folder where the agent works. Relative paths start there. */
   cwd?: string;
-  /** Environment PATH override for testing strict mode (M2). */
+  /** PATH to check in strict mode, instead of the one of this process. */
   envPath?: string;
 }
 
@@ -118,27 +120,30 @@ export type PolicyAction = "allow" | "rewrite" | "deny";
 
 export interface PolicyDecision {
   action: PolicyAction;
+  /** The explanation for the agent and the user. */
   reason?: string;
+  /** Only for `rewrite`: the command to run instead. */
   rewrittenCommand?: string;
   analysis?: CommandAnalysis;
 }
 
+/** One tool call of an agent, in the same form for the three agents. */
 export interface ParsedHookInput {
   harness: HarnessKind;
   toolName: string;
-  /** Shell command(s) if this is a command-execution tool call (supports batch tools like run_checks). */
+  /** The shell commands of this call. Batch tools send more than one. */
   commands: string[];
-  /** Single primary command (convenience alias for commands[0] ?? null). */
+  /** The first of `commands`. */
   command: string | null;
-  /** Target file path(s) if this is a file-write/edit tool call. */
+  /** The files that this call writes. */
   filePaths: string[];
-  /** Permission mode the agent runs in, as Claude Code and Codex report it (`default`, `auto`, `bypassPermissions`...). */
+  /** `default`, `auto`, `bypassPermissions`... as Claude Code and Codex report it. */
   permissionMode?: string;
-  /** Agent working directory from hook stdin payload (if provided). */
+  /** Folder where the agent works. */
   cwd?: string;
-  /** Original tool_input object for Claude Code / Codex updatedInput preservation. */
+  /** The whole input of the tool in Claude Code or Codex. A rewrite has to send all of it back. */
   rawToolInput?: Record<string, unknown>;
-  /** Original toolCall.args object for Antigravity. */
+  /** The same for Antigravity. */
   rawArgs?: Record<string, unknown>;
 }
 

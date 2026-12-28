@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { formatHookOutput, inferShellFlavor, parseHookInput } from "../src/harnesses.ts";
 import { evaluateCommand } from "../src/policy.ts";
-import type { PolicyDecision } from "../src/types.ts";
-import type { SafeChainInstallInfo } from "../src/types.ts";
+import type { PolicyDecision, SafeChainInstallInfo } from "../src/types.ts";
 
 const WIN_INFO: SafeChainInstallInfo = {
   hasBinary: true,
@@ -147,8 +146,10 @@ test("Codex CLI adapter allows pure rewrite with updatedInput and denies bypass/
 });
 
 test("payload shapes: every field that can carry a command or a path is read", () => {
-  const claude = (tool_input: unknown, extra: object = {}) => parseHookInput({ tool_name: "Bash", tool_input, ...extra }, "claude");
-  const agy = (args: unknown, extra: object = {}) => parseHookInput({ toolCall: { name: "run_command", args }, ...extra });
+  const claude = (tool_input: unknown, extra: object = {}) =>
+    parseHookInput({ tool_name: "Bash", tool_input, ...extra }, "claude");
+  const agy = (args: unknown, extra: object = {}) =>
+    parseHookInput({ toolCall: { name: "run_command", args }, ...extra });
 
   assert.deepEqual(claude({ cmd: "npm i x" }).commands, ["npm i x"]);
   assert.deepEqual(claude({ command: "a", cmd: "b" }).commands, ["a"]);
@@ -156,7 +157,12 @@ test("payload shapes: every field that can carry a command or a path is read", (
   assert.deepEqual(agy({ CommandLine: "a", command: "b" }).commands, ["a"]);
 
   // Batch tools
-  assert.deepEqual(agy({ commands: ["npm i x", "  ", 7, null, { command: "npm i y" }, { command: " " }, { command: 7 }, {}] }).commands, ["npm i x", "npm i y"]);
+  assert.deepEqual(
+    agy({
+      commands: ["npm i x", "  ", 7, null, { command: "npm i y" }, { command: " " }, { command: 7 }, {}],
+    }).commands,
+    ["npm i x", "npm i y"],
+  );
   assert.deepEqual(agy({ commands: "npm i x" }).commands, []);
 
   // Other spellings of the same fields
@@ -168,13 +174,19 @@ test("payload shapes: every field that can carry a command or a path is read", (
   assert.equal(claude({}, { permission_mode: "auto" }).permissionMode, "auto");
 
   // A patch sent as plain text
-  const patch = parseHookInput({ tool_name: "apply_patch", tool_input: "*** Begin Patch\n*** Update File: .npmrc\n*** End Patch" }, "codex");
+  const patch = parseHookInput(
+    { tool_name: "apply_patch", tool_input: "*** Begin Patch\n*** Update File: .npmrc\n*** End Patch" },
+    "codex",
+  );
   assert.deepEqual([patch.commands, patch.filePaths], [[], [".npmrc"]]);
 
   // Nothing usable must not throw: the CLI would then fail closed on harmless calls
   for (const payload of [null, 7, "text", []]) {
     const empty = parseHookInput(payload);
-    assert.deepEqual([empty.harness, empty.toolName, empty.commands, empty.command, empty.filePaths], ["claude", "", [], null, []]);
+    assert.deepEqual(
+      [empty.harness, empty.toolName, empty.commands, empty.command, empty.filePaths],
+      ["claude", "", [], null, []],
+    );
     assert.equal(parseHookInput(payload, "codex").harness, "codex");
   }
   for (const toolCall of [undefined, 7, {}, { name: 7, args: 7 }]) {
@@ -196,43 +208,84 @@ test("payload shapes: every field that can carry a command or a path is read", (
 });
 
 test("the rewritten command goes back in the field it came from", () => {
-  const rewrite = { action: "rewrite", rewrittenCommand: "NEW", analysis: { isPurePackageCommand: true } } as unknown as PolicyDecision;
+  const rewrite = {
+    action: "rewrite",
+    rewrittenCommand: "NEW",
+    analysis: { isPurePackageCommand: true },
+  } as unknown as PolicyDecision;
   const specific = (tool_input: object) =>
-    (formatHookOutput(parseHookInput({ tool_name: "Bash", tool_input }, "claude"), rewrite) as { hookSpecificOutput: { updatedInput: object } }).hookSpecificOutput.updatedInput;
+    (
+      formatHookOutput(parseHookInput({ tool_name: "Bash", tool_input }, "claude"), rewrite) as {
+        hookSpecificOutput: { updatedInput: object };
+      }
+    ).hookSpecificOutput.updatedInput;
   assert.deepEqual(specific({ command: "a", timeout: 5 }), { command: "NEW", timeout: 5 });
   assert.deepEqual(specific({ cmd: "a" }), { cmd: "NEW" });
   assert.deepEqual(specific({ command: "a", cmd: "b" }), { command: "NEW", cmd: "b" });
 
-  const overwrite = (args: object) => formatHookOutput(parseHookInput({ toolCall: { name: "run_command", args } }), rewrite)?.overwrite;
+  const overwrite = (args: object) =>
+    formatHookOutput(parseHookInput({ toolCall: { name: "run_command", args } }), rewrite)?.overwrite;
   assert.deepEqual(overwrite({ CommandLine: "a" }), { CommandLine: "NEW" });
   assert.deepEqual(overwrite({ command: "a" }), { command: "NEW" });
   assert.deepEqual(overwrite({ CommandLine: "a", command: "b" }), { CommandLine: "NEW" });
 
   // A rewrite without a command would run the original one
   const broken = { ...rewrite, rewrittenCommand: undefined } as unknown as PolicyDecision;
-  assert.match(JSON.stringify(formatHookOutput(parseHookInput({ tool_name: "Bash", tool_input: { command: "a" } }, "claude"), broken)), /"deny"/);
+  assert.match(
+    JSON.stringify(
+      formatHookOutput(parseHookInput({ tool_name: "Bash", tool_input: { command: "a" } }, "claude"), broken),
+    ),
+    /"deny"/,
+  );
 });
 
 test("every field that names a file is protected", () => {
-  const files = (tool_input: unknown): string[] => parseHookInput({ tool_name: "Edit", tool_input }, "claude").filePaths;
-  for (const key of ["Path", "path", "file_path", "filePath", "notebook_path", "notebookPath", "target_file", "TargetFile", "AbsolutePath", "destination"]) {
+  const files = (tool_input: unknown): string[] =>
+    parseHookInput({ tool_name: "Edit", tool_input }, "claude").filePaths;
+  for (const key of [
+    "Path",
+    "path",
+    "file_path",
+    "filePath",
+    "notebook_path",
+    "notebookPath",
+    "target_file",
+    "TargetFile",
+    "AbsolutePath",
+    "destination",
+  ]) {
     assert.deepEqual(files({ [key]: " a.ts " }), ["a.ts"], key);
     assert.deepEqual(files({ [key]: " " }), [], key);
     assert.deepEqual(files({ [key]: 7 }), [], key);
   }
   for (const key of ["path", "file_path", "filePath", "TargetFile"]) {
-    assert.deepEqual(files({ edits: [null, 7, { [key]: "a.ts" }, { [key]: " " }, { [key]: 7 }, { [key]: "b.ts" }] }), ["a.ts", "b.ts"], key);
+    assert.deepEqual(
+      files({ edits: [null, 7, { [key]: "a.ts" }, { [key]: " " }, { [key]: 7 }, { [key]: "b.ts" }] }),
+      ["a.ts", "b.ts"],
+      key,
+    );
   }
   assert.deepEqual(files({ edits: "a.ts" }), []);
   assert.deepEqual(files({ path: "a.ts", file_path: "a.ts" }), ["a.ts"]);
-  const patch = "*** Begin Patch\n*** Update File: a.ts\n*** Move to: b.ts\n*** Add File:  \n*** Delete File: c.ts\n*** End Patch";
-  for (const key of ["patch", "input", "diff", "command"]) assert.deepEqual(files({ [key]: patch }), ["a.ts", "b.ts", "c.ts"], key);
+  const patch =
+    "*** Begin Patch\n*** Update File: a.ts\n*** Move to: b.ts\n*** Add File:  \n*** Delete File: c.ts\n*** End Patch";
+  for (const key of ["patch", "input", "diff", "command"])
+    assert.deepEqual(files({ [key]: patch }), ["a.ts", "b.ts", "c.ts"], key);
   assert.deepEqual(files({ input: "*** Update File: a.ts" }), ["a.ts"]);
   assert.deepEqual(files({ input: "a.ts", patch: 7 }), []);
   assert.deepEqual(files({ command: "echo '*** Move to: a.ts'" }), []);
 
   // A patch is a file edit, not a command, whatever the tool is called
-  assert.deepEqual(parseHookInput({ tool_name: "apply_patch", tool_input: { command: "npm i x" } }, "codex").commands, []);
-  assert.deepEqual(parseHookInput({ tool_name: "Bash", tool_input: { command: patch } }, "codex").commands, []);
-  assert.deepEqual(parseHookInput({ tool_name: "Bash", tool_input: { command: "npm i x" } }, "codex").commands, ["npm i x"]);
+  assert.deepEqual(
+    parseHookInput({ tool_name: "apply_patch", tool_input: { command: "npm i x" } }, "codex").commands,
+    [],
+  );
+  assert.deepEqual(
+    parseHookInput({ tool_name: "Bash", tool_input: { command: patch } }, "codex").commands,
+    [],
+  );
+  assert.deepEqual(
+    parseHookInput({ tool_name: "Bash", tool_input: { command: "npm i x" } }, "codex").commands,
+    ["npm i x"],
+  );
 });

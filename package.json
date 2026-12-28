@@ -32,15 +32,20 @@
     "rules"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "tsc -p tsconfig.build.json",
     "prepack": "npm run build",
-    "typecheck": "tsc --noEmit",
+    "format": "biome check --write",
+    "lint": "biome check --error-on-warnings",
+    "typecheck": "tsc",
     "test": "node --test test/*.test.ts",
+    "check": "npm run lint && npm run typecheck && npm run build && npm test",
     "doctor": "node dist/cli.js doctor",
     "fuzz": "node scripts/fuzz-parser.mjs",
-    "mutate": "node scripts/mutate.mjs"
+    "mutate": "node scripts/mutate.mjs",
+    "compare": "node scripts/compare.mjs"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.11",
     "@types/node": "^22.18.0",
     "typescript": "^5.8.0"
   },

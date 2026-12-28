@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import type { SpawnSyncOptionsWithStringEncoding } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
+import type { Machine } from "../src/doctor.ts";
 import {
   findOnWindowsPath,
   findUncoveredClaudeTools,
@@ -13,7 +15,6 @@ import {
   launchHook,
   runDoctor,
 } from "../src/doctor.ts";
-import type { Machine } from "../src/doctor.ts";
 import { getConfigPath, installHooks } from "../src/installer.ts";
 import type { DoctorCheckResult, DoctorReport, HarnessKind } from "../src/types.ts";
 
@@ -167,7 +168,10 @@ test("a protected computer passes every check, and nothing else is reported", ()
       installGuard(home, platform);
       const report = runDoctor(home, platform, computer(home));
       const results = report.checks.map((check) => `${check.status}: ${check.name}`);
-      assert.deepEqual(results, expected[platform].map((name) => `pass: ${name}`));
+      assert.deepEqual(
+        results,
+        expected[platform].map((name) => `pass: ${name}`),
+      );
       assert.equal(report.healthy, true);
       assert.equal(report.platform, platform);
       assert.equal(report.safeChain.binDir, binDir(home));
@@ -181,7 +185,10 @@ test("a computer without Safe Chain or hooks is not healthy", () => {
     withHome((home) => {
       const empty = computer(home, { npm: nothing, safeChain: nothing, gitBash: null });
       const report = runDoctor(home, platform, empty);
-      assert.deepEqual(report.checks.map((c) => c.status), ["fail", "fail", "warn", "warn", "warn"]);
+      assert.deepEqual(
+        report.checks.map((c) => c.status),
+        ["fail", "fail", "warn", "warn", "warn"],
+      );
       assert.equal(report.healthy, false);
     });
   }
@@ -192,12 +199,18 @@ test("warnings alone do not make the report unhealthy, one failure does", () => 
     installSafeChain(home, "linux");
     const machine = computer(home, { npm: printed("/usr/bin/npm"), safeChain: printed("") });
     const warned = runDoctor(home, "linux", machine);
-    assert.deepEqual(warned.checks.map((c) => c.status), ["pass", "pass", "warn", "warn", "warn"]);
+    assert.deepEqual(
+      warned.checks.map((c) => c.status),
+      ["pass", "pass", "warn", "warn", "warn"],
+    );
     assert.equal(warned.healthy, true);
 
     fs.rmSync(binDir(home), { recursive: true });
     const failed = runDoctor(home, "linux", machine);
-    assert.deepEqual(failed.checks.map((c) => c.status), ["fail", "pass", "warn", "warn", "warn"]);
+    assert.deepEqual(
+      failed.checks.map((c) => c.status),
+      ["fail", "pass", "warn", "warn", "warn"],
+    );
     assert.equal(failed.healthy, false);
   });
 });
@@ -423,10 +436,13 @@ test("each shell is asked for npm with the PATH that an agent would have", () =>
     assert.match(gitBash!.args[1]!, script);
 
     const onUnix = lookups("linux");
-    assert.deepEqual(onUnix.map(({ file, args }) => [file, ...args]), [
-      ["/bin/sh", "-c", "command -v npm 2>/dev/null || true"],
-      ["/bin/sh", "-c", "command -v safe-chain 2>/dev/null || true"],
-    ]);
+    assert.deepEqual(
+      onUnix.map(({ file, args }) => [file, ...args]),
+      [
+        ["/bin/sh", "-c", "command -v npm 2>/dev/null || true"],
+        ["/bin/sh", "-c", "command -v safe-chain 2>/dev/null || true"],
+      ],
+    );
     for (const { options } of [powershell!, gitBash!, ...onUnix]) {
       assert.ok(options.timeout! > 0, "a shell that hangs must not hang doctor");
     }
@@ -777,7 +793,7 @@ test("the report in color has the same text", () => {
   assert.ok(lines.at(-1)!.startsWith(`${red}Overall: Action required`));
   const healthy = formatDoctorReport({ ...REPORT, healthy: true }, { color: true });
   assert.ok(healthy.includes(`${green}Overall: Safe Chain`));
-  assert.equal(colored.replaceAll(/\x1b\[\d+m/g, ""), formatDoctorReport(REPORT, { color: false }));
+  assert.equal(stripVTControlCharacters(colored), formatDoctorReport(REPORT, { color: false }));
 });
 
 /** Pretend that the output is, or is not, a terminal. */

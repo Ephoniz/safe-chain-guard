@@ -46,10 +46,7 @@ test("CLI hook end-to-end: blocks explicit Windows binary bypass", () => {
 });
 
 test("CLI hook end-to-end: fails closed on malformed JSON mentioning npm (C3)", () => {
-  const res = runCli(
-    ["hook", "--harness", "antigravity"],
-    "{ invalid json npm install evil",
-  );
+  const res = runCli(["hook", "--harness", "antigravity"], "{ invalid json npm install evil");
   assert.equal(res.status, 0);
   const parsed = JSON.parse(res.stdout) as { decision: string; reason: string };
   assert.equal(parsed.decision, "deny");
@@ -97,19 +94,14 @@ test("installer pins process.execPath, writes atomically with backup, is idempot
       JSON.stringify({
         theme: "dark",
         hooks: {
-          PreToolUse: [
-            { matcher: "Read", hooks: [{ type: "command", command: "echo keep-me" }] },
-          ],
+          PreToolUse: [{ matcher: "Read", hooks: [{ type: "command", command: "echo keep-me" }] }],
         },
       }),
     );
 
     const agyFile = path.join(tmpHome, ".gemini", "config", "hooks.json");
     fs.mkdirSync(path.dirname(agyFile), { recursive: true });
-    fs.writeFileSync(
-      agyFile,
-      JSON.stringify({ "other-hook": { enabled: true, Stop: [] } }),
-    );
+    fs.writeFileSync(agyFile, JSON.stringify({ "other-hook": { enabled: true, Stop: [] } }));
 
     installHooks({ targets: ["antigravity", "claude", "codex"], cliPath: CLI_PATH, homeDir: tmpHome });
     installHooks({ targets: ["antigravity", "claude", "codex"], cliPath: CLI_PATH, homeDir: tmpHome });

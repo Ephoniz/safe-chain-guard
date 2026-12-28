@@ -61,7 +61,7 @@ const BASH = [
   "python3 manage.py migrate",
   "python3 script.py --install",
   "python3 - <<'EOF'\nimport json\nprint(json.dumps({'pip': 1}))\nEOF",
-"git status",
+  "git status",
   "git commit -m 'run npm install first'",
   "git commit -m \"$(cat <<'EOF'\nfix: don't run `npm install` twice\n\nUse npm ci instead; it's faster.\nEOF\n)\"",
   "git commit -F - <<'EOF'\ndocs: npm install evil\nEOF",
@@ -72,7 +72,7 @@ const BASH = [
   "cat <<'EOF' > README.md\n# Install\n\n    npm install foo\n\nDon't forget.\nEOF",
   "cat > install.sh <<EOF\n#!/bin/sh\nnpm install\nEOF",
   "echo 'npm install' >> docs.md",
-  "echo \"Run npm install\"",
+  'echo "Run npm install"',
   "grep -rn 'npm install' docs",
   "rg \"pip install\" --glob '*.md'",
   "sed -n '1,40p' src/a.ts",
@@ -115,10 +115,10 @@ const BASH = [
   "curl -s https://registry.npmjs.org/react | jq .version",
   "curl -sSL https://example.com/x -o /tmp/x",
   "node dist/cli.js",
-  "node -e \"console.log(1)\"",
+  'node -e "console.log(1)"',
   "node -e \"console.log(require('./package.json').version)\"",
   "node --test test/*.test.ts",
-  "node -p \"process.version\"",
+  'node -p "process.version"',
   "node -v",
   "which npm",
   "command -v npm",
@@ -156,9 +156,9 @@ const BASH = [
   "tar xzf npm.tgz",
   "$HOME/.local/bin/tool run",
   "$EDITOR file",
-  "\"$BIN\" --version",
+  '"$BIN" --version',
   "diff <(npm ls) <(cat old)",
-  "echo \"$(npm root -g)\"",
+  'echo "$(npm root -g)"',
   "ROOT=$(npm root -g); ls $ROOT",
   "V=$(node -p \"require('./package.json').version\") && echo $V",
   "npx --version",
@@ -211,7 +211,7 @@ const BASH = [
   "act -j test",
   "wsl npm test",
   "man npm-install",
-  "tldr npm"
+  "tldr npm",
 ];
 const POWERSHELL = [
   "npm test",
@@ -228,7 +228,7 @@ const POWERSHELL = [
   "Set-Content notes.md 'run npm install'",
   "'npm install' | Out-File notes.md",
   "& .\\scripts\\build.ps1",
-  "& \"C:\\Program Files\\Git\\bin\\git.exe\" status",
+  '& "C:\\Program Files\\Git\\bin\\git.exe" status',
   ".\\venv\\Scripts\\python.exe app.py",
   ".\\.venv\\Scripts\\Activate.ps1; pytest",
   "Get-Command npm",
@@ -240,7 +240,7 @@ const POWERSHELL = [
   "Stop-Process -Name node",
   "Get-Process node | Stop-Process",
   "cmd /c dir",
-  "cmd /c \"npm test\"",
+  'cmd /c "npm test"',
   "powershell -File build.ps1",
   "$x = npm view react version; $x",
   "$v = (Get-Content package.json | ConvertFrom-Json).version",
@@ -252,7 +252,7 @@ const POWERSHELL = [
   "Test-Path $env:USERPROFILE\\.safe-chain",
   "foreach ($f in Get-ChildItem *.ts) { Write-Host $f.Name }",
   "try { npm test } catch { Write-Host 'x' }",
-  "Write-Host \"Run npm install\"",
+  'Write-Host "Run npm install"',
   "dotnet build",
   "winget install jq",
   "choco install nodejs",
@@ -270,25 +270,55 @@ const POWERSHELL = [
   "echo $env:USERPROFILE",
 ];
 
-const tools = ["npm", "npx", "pnpm", "yarn", "bun", "pip", "pip3", "python", "python3", "uv", "uvx", "poetry", "pdm", "pipx"];
+const tools = [
+  "npm",
+  "npx",
+  "pnpm",
+  "yarn",
+  "bun",
+  "pip",
+  "pip3",
+  "python",
+  "python3",
+  "uv",
+  "uvx",
+  "poetry",
+  "pdm",
+  "pipx",
+];
 const safeChain = (root: string, sep: string): SafeChainInstallInfo => ({
-  hasBinary: true, hasShims: true, hasPosixShims: true, availableShims: tools,
-  binDir: `${root}${sep}bin`, shimsDir: `${root}${sep}shims`, posixShimsDir: `${root}${sep}posix-shims`,
+  hasBinary: true,
+  hasShims: true,
+  hasPosixShims: true,
+  availableShims: tools,
+  binDir: `${root}${sep}bin`,
+  shimsDir: `${root}${sep}shims`,
+  posixShimsDir: `${root}${sep}posix-shims`,
 });
 
 test("everyday commands pass without a word", () => {
   const objections: string[] = [];
   for (const command of BASH) {
     const r = evaluateCommand(command, {
-      platform: "linux", shell: "bash", safeChainInfo: safeChain("/home/pam/.safe-chain", "/"), homeDir: "/home/pam", cwd: "/work/app",
-      guardRootDir: "/usr/lib/node_modules/safe-chain-guard", nodeExecPath: "/usr/bin/node",
+      platform: "linux",
+      shell: "bash",
+      safeChainInfo: safeChain("/home/pam/.safe-chain", "/"),
+      homeDir: "/home/pam",
+      cwd: "/work/app",
+      guardRootDir: "/usr/lib/node_modules/safe-chain-guard",
+      nodeExecPath: "/usr/bin/node",
     });
     if (r.action !== "allow") objections.push(`bash: ${command} => ${r.reason}`);
   }
   for (const command of POWERSHELL) {
     const r = evaluateCommand(command, {
-      platform: "win32", shell: "powershell", safeChainInfo: safeChain("C:\\Users\\Pam\\.safe-chain", "\\"), homeDir: "C:\\Users\\Pam",
-      cwd: "D:\\work\\app", guardRootDir: "D:\\npm\\safe-chain-guard", nodeExecPath: "C:\\Program Files\\nodejs\\node.exe",
+      platform: "win32",
+      shell: "powershell",
+      safeChainInfo: safeChain("C:\\Users\\Pam\\.safe-chain", "\\"),
+      homeDir: "C:\\Users\\Pam",
+      cwd: "D:\\work\\app",
+      guardRootDir: "D:\\npm\\safe-chain-guard",
+      nodeExecPath: "C:\\Program Files\\nodejs\\node.exe",
     });
     if (r.action !== "allow") objections.push(`powershell: ${command} => ${r.reason}`);
   }
