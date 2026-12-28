@@ -1,5 +1,11 @@
 import os from "node:os";
-import { formatDenyOutput, formatHookOutput, inferShellFlavor, parseHookInput } from "../harnesses.ts";
+import {
+  formatDenyOutput,
+  formatHookOutput,
+  inferShellFlavor,
+  parseHookInput,
+  UnreadableCall,
+} from "../harnesses.ts";
 import { mentionsPackageManager } from "../parser/names.ts";
 import { answerAgent, detectSafeChainInstall, evaluateCommand, evaluateFileWrite } from "../policy.ts";
 import type { HarnessKind, ParsedHookInput, PolicyDecision } from "../types.ts";
@@ -58,8 +64,8 @@ function answerToolCall(input: ParsedHookInput, args: string[], guardRootDir: st
   const evaluate = (command: string): PolicyDecision =>
     evaluateCommand(command, { mode, shell, safeChainInfo, ...context });
 
-  const isBatch = input.commands.length > 1 || Array.isArray(input.rawArgs?.commands);
-  if (isBatch) return answerBatch(input, evaluate);
+  const { commands = null } = input.rawArgs ?? input.rawToolInput ?? {};
+  if (commands !== null || input.commands.length > 1) return answerBatch(input, evaluate);
   return formatHookOutput(input, answerAgent(input, evaluate(firstCommand), mode));
 }
 
@@ -77,7 +83,12 @@ export function answerPayload(rawPayload: string, args: string[], guardRootDir: 
       "Denied: malformed PreToolUse JSON payload referencing a package manager.",
     );
   }
-  return answerToolCall(parseHookInput(payload, harness), args, guardRootDir);
+  try {
+    return answerToolCall(parseHookInput(payload, harness), args, guardRootDir);
+  } catch (err) {
+    if (err instanceof UnreadableCall) return deny(harness ?? "claude", `Denied: ${err.message}`);
+    throw err;
+  }
 }
 
 /** `safe-chain-guard hook`: reads a tool call from stdin and writes the decision to stdout. */

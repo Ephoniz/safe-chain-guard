@@ -35,6 +35,10 @@ export function findShell(name: string, args: Word[]): NestedShell | null {
     return POSIX_SHELLS.has(args[at]?.text ?? "") ? { dialect: "bash", args: args.slice(at + 1) } : null;
   }
   if (POSIX_SHELLS.has(name)) return { dialect: "bash", args };
+  // They run a file. But `source <(echo ls)` and `. /dev/stdin <<< ls` have the commands in the same line.
+  // `source <(npm completion)` is what the manuals of many programs tell everybody to do
+  const isInLine = /^(?:<\((?!.*\bcompletions?\b)|\/dev\/(?:stdin|fd\/0)$)/.test(args[0]?.raw ?? "");
+  if ((name === "source" || name === ".") && isInLine) return { dialect: "bash", args };
   if (POWERSHELLS.has(name)) return { dialect: "powershell", args };
   return name === "cmd" ? { dialect: "cmd", args } : null;
 }
@@ -128,7 +132,9 @@ function readCmdScript(args: string[]): ShellScript {
   for (const [at, arg] of args.entries()) {
     const [, letter, attached] = CMD_RUN.exec(arg) ?? [];
     if (letter !== undefined) {
-      const text = [attached, ...args.slice(at + 1)].filter(Boolean).join(" ");
+      // For cmd a parenthesis ends a command, but PowerShell fills in `$($env:X)` before cmd starts
+      const words = [attached, ...args.slice(at + 1)].filter(Boolean);
+      const text = words.join(" ").replace(/\$\((\$[\w:]+)\)/g, "$1");
       return { ...NO_SCRIPT, text, staysOpen: letter.toLowerCase() === "k" };
     }
     if (!arg.startsWith("/")) break;

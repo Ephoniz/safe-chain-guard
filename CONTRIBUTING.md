@@ -54,6 +54,7 @@ The folders in `test/` have the names of those in `src/`. To find a test, or the
 | :--- | :--- |
 | One part of the code | The file with the name of that part: `test/parser/shells.test.ts` for `src/parser/shells.ts` |
 | A normal command that must not be stopped | `test/everyday.test.ts` |
+| A normal command that looks like a forbidden one | `test/everyday-lookalikes.test.ts`, next to the forbidden one |
 | A command that gets around the guard | `test/bypasses/`, in the file with that kind of trick |
 | Anything that starts a program, or needs more than about 0.2 seconds | A file called `*.slow.test.ts` in the same folder |
 

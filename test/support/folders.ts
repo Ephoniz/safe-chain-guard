@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { detectSafeChainInstall, ensurePosixShims } from "../../src/policy.ts";
 
 /** Everything a test needs on disk is made in a new folder, which is gone afterwards. */
 export function withTempFolder(run: (folder: string) => void): void {
@@ -26,6 +27,11 @@ export function installSafeChain(home: string, platform: NodeJS.Platform, tools 
   for (const tool of tools) {
     writeFile(path.join(root, "shims", windows ? `${tool}.cmd` : tool), `exec safe-chain ${tool}`);
   }
+}
+
+/** Adds what `safe-chain-guard install` makes on Windows: shims that Git Bash can run. */
+export function addGitBashShims(home: string): void {
+  if (process.platform === "win32") ensurePosixShims(detectSafeChainInstall(home, "win32"));
 }
 
 /** Change environment variables for one test. `undefined` removes the variable. */

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { answerPayload } from "../../src/cli/hook.ts";
 import { ALL_PACKAGE_MANAGERS } from "../../src/tools.ts";
-import { withEnv } from "../support/folders.ts";
+import { addGitBashShims, installSafeChain, withEnv, withTempFolder } from "../support/folders.ts";
 
 /** The answer to a payload, without starting the program. hook.slow.test.ts does the same with it. */
 
@@ -45,6 +45,29 @@ test("a hook answers each kind of tool call", () => {
     assert.match(batch("ls", "/usr/bin/npm install x"), /"decision":"deny".*Direct package manager path/);
     assert.match(batch("/usr/bin/npm install x"), /"decision":"deny"/);
   });
+});
+
+test("an install in a batch is denied for every agent, because the hook cannot rewrite one of many", () => {
+  withTempFolder((home) => {
+    installSafeChain(home, process.platform);
+    addGitBashShims(home);
+    withEnv({ ...NO_GUARD_VARIABLES, HOME: home, USERPROFILE: home }, () => {
+      const answer = (payload: object, agent: string): string =>
+        JSON.stringify(answerPayload(JSON.stringify(payload), ["--harness", agent], "/opt/guard"));
+      for (const agent of ["claude", "codex"]) {
+        const run = (tool_input: object): string => answer({ tool_name: "Bash", tool_input }, agent);
+        assert.doesNotMatch(run({ command: "npm install x" }), /"deny"/, agent);
+        for (const commands of [["npm install x"], "npm install x", [{ command: "npm install x" }]])
+          assert.match(run({ commands }), /"deny".*inside batch/, agent);
+        assert.equal(run({ commands: ["npm test"] }), "null", agent);
+      }
+    });
+  });
+});
+
+test("a command that is no text is denied with a reason that says so", () => {
+  const payload = JSON.stringify({ tool_name: "Bash", tool_input: { command: ["npm", "i"] } });
+  assert.match(JSON.stringify(answerPayload(payload, [], "/opt/guard")), /"deny".*command.*is not text/);
 });
 
 test("a payload that cannot be read is denied when it names any package manager", () => {

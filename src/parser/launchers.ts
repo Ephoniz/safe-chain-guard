@@ -71,9 +71,9 @@ const LAUNCHERS = new Map<string, Launcher>([
   ["trap", { runsText: true, hidesArguments: true }],
   ["call", { hidesArguments: true }],
   // PowerShell, with their short names
-  ["start-process", { runsText: true, hidesArguments: true }],
-  ["saps", { runsText: true, hidesArguments: true }],
-  ["start", { runsText: true, hidesArguments: true }],
+  ["start-process", { runsWords: true, runsText: true, hidesArguments: true }],
+  ["saps", { runsWords: true, runsText: true, hidesArguments: true }],
+  ["start", { runsWords: true, runsText: true, hidesArguments: true }],
   ["invoke-command", { runsText: true, hidesArguments: true }],
   ["icm", { runsText: true, hidesArguments: true }],
 

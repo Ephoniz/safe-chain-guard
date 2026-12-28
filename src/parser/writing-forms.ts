@@ -1,7 +1,6 @@
 /** Programs that only read, until an option, a subcommand or their code makes them write. */
 import type { Word } from "../lexer.ts";
-import { normalizeExecutableName } from "./names.ts";
-import type { StartedCall } from "./program-call.ts";
+import { callOf, type StartedCall } from "./program-call.ts";
 import { MAY_NAME_PROTECTED, set } from "./programs.ts";
 
 interface WritingForm {
@@ -46,10 +45,9 @@ function startsChanger(call: StartedCall): boolean {
     } else if (arg.text === ";" || arg.text === "+") command = null;
     else command?.push(arg);
   }
-  return commands.some(([program, ...args]) => {
-    if (!program) return false;
-    const name = normalizeExecutableName(program.text);
-    return changesFiles({ ...call, program, name, args, argTexts: args.map((arg) => arg.text) });
+  return commands.some((words) => {
+    const started = callOf(call, words);
+    return started !== null && changesFiles(started);
   });
 }
 

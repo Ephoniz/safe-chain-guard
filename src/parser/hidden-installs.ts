@@ -1,12 +1,13 @@
 /** Installs behind something that cannot be rewritten: unknown wrappers, launchers and aliases. */
 import { lex, type Word } from "../lexer.ts";
 import { ALL_PACKAGE_MANAGERS, detectSubcommand } from "../tools.ts";
+import { codeRunsInstall } from "./code.ts";
 import type { CommandFacts } from "./command-facts.ts";
 import { couldBeManager, pointsToInstall } from "./computed-names.ts";
 import { quote } from "./findings.ts";
 import { launcher } from "./launchers.ts";
 import { isComputed, mentionsPackageManager, normalizeExecutableName } from "./names.ts";
-import { findProgramAfter, readCall, type StartedCall } from "./program-call.ts";
+import { readCall, type StartedCall, startedBy } from "./program-call.ts";
 import { INTERPRETERS, NOT_SEARCHED, SHELLS, set } from "./programs.ts";
 
 /** After this many names of package managers in one command, the next one counts as an install. */
@@ -44,7 +45,8 @@ function isSourceFile(text: string): boolean {
 
 /** `npm install`, when the words after `npm` read as an install. */
 function readHiddenCall(tool: string, following: Word[], { budget }: CommandFacts): string | null {
-  const [next] = following;
+  // `npm $x`, `Start-Process npm -ArgumentList $x`
+  const next = following.find((word) => !word.text.startsWith("-"));
   if (next && isComputed(next)) return `${tool} ${next.raw}`;
   budget.spendOnSubcommand(following.length);
   const args = following.flatMap((word) => word.text.split(/[\s,]+/)).filter(Boolean);
@@ -67,6 +69,32 @@ function findInstallInScript(word: string, facts: CommandFacts): string | null {
   return null;
 }
 
+/** `npm run build`, but not `C:\Program Files\nodejs\npm.cmd` */
+const isCommand = (value: string): boolean =>
+  /\s/.test(value) && !ALL_PACKAGE_MANAGERS.has(normalizeExecutableName(value));
+
+/** What a script does with `$npm`, apart from installs. */
+const HARMLESS_CALL = /^(?:run|test|start|list|-v|--version)$/;
+
+/**
+ * Whether a program with a computed name may run an install: `$p install x`, or `$cmd` with a whole command
+ * in it. Plain values are read as if they were written there. Otherwise a name that comes near is enough.
+ */
+export function mayBeInstall({ program, args, argTexts }: StartedCall, facts: CommandFacts): boolean {
+  const values = facts.variables.valuesOf(program.text);
+  const isHarmless = HARMLESS_CALL.test(argTexts[0] ?? "");
+  if (values.length === 0 || args.some(isComputed) || !(isHarmless || values.every(isCommand))) {
+    return couldBeManager(program, argTexts, facts);
+  }
+  // All together too: `$cmd = "npm --prefix web"; $cmd += " install x"`
+  return [...values, values.join(" ")].some((value) => {
+    const command = [value, ...argTexts].join(" ");
+    facts.budget.spendOnReading(command);
+    if (codeRunsInstall(command)) return true;
+    return lex(command, "bash").segments.some(({ words }) => findHiddenInstall(words, facts) !== null);
+  });
+}
+
 /** Why an unknown program cannot be allowed. Null when nothing points to an install. */
 export function findUnverifiedWrapper(call: StartedCall, facts: CommandFacts): string | null {
   const { name, program, args, segment } = call;
@@ -84,11 +112,7 @@ export function findUnverifiedWrapper(call: StartedCall, facts: CommandFacts): s
 }
 
 /** `xargs -0 -n 1 grep npm`: what follows the reader is only text. */
-function startsReader({ name, args }: StartedCall): boolean {
-  const { options } = launcher(name);
-  const at = options ? findProgramAfter(args, 0, options) : null;
-  return at !== null && NOT_SEARCHED.has(normalizeExecutableName(args[at]?.text ?? ""));
-}
+const startsReader = (call: StartedCall): boolean => NOT_SEARCHED.has(startedBy(call)?.name ?? "");
 
 /** `git submodule foreach npm install`, `nix develop -c npm install`: the words from the option on. */
 function startedByReader({ name, args }: StartedCall): Word[] {

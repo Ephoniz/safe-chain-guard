@@ -72,26 +72,36 @@ function readSetup(options: PolicyOptions): Setup {
 }
 
 export function evaluateCommand(command: string, options: PolicyOptions = {}): PolicyDecision {
-  return evaluate(command, readSetup(options));
+  const setup = readSetup(options);
+  const { activation, rest, isWrapped } = takeApart(command, setup);
+  const analysis = analyze(rest, setup);
+  // A `cd` before the activation counts for the rest: `cd ~ && . venv/bin/activate && rm .npmrc`
+  const whole = activation ? analyze(activation + rest, setup) : analysis;
+  const forbidden = forbiddenCommand(whole);
+  if (forbidden) return { action: "deny", reason: forbidden, analysis: whole };
+  if (analysis.invocations.length === 0) return { action: "allow", analysis };
+  return evaluateInstall(rest, isWrapped, analysis, { ...setup, activation });
 }
 
-function evaluate(command: string, setup: Setup): PolicyDecision {
-  // A command that we rewrote before comes back with the prefix still on it
-  const unwrapped = stripExactSafeChainPrefix(command, setup.info, setup.shell, setup.platform);
-  const bareCommand = unwrapped ?? command;
-
-  // The shims go on PATH after the activation, not before it: so decide about the rest first
-  const activation = leadingActivation(bareCommand, setup.shell);
-  if (activation) {
-    const rest = bareCommand.slice(activation.length);
-    return evaluate(rest, { ...setup, activation: setup.activation + activation });
+/**
+ * Takes off the activation of a virtualenv, because the shims go on PATH after it. A command that we
+ * rewrote before comes back with our prefix still on it: that goes too.
+ */
+function takeApart(
+  command: string,
+  { info, shell, platform }: Setup,
+): { activation: string; rest: string; isWrapped: boolean } {
+  let activation = "";
+  let rest = command;
+  for (;;) {
+    const unwrapped = stripExactSafeChainPrefix(rest, info, shell, platform);
+    const isWrapped = unwrapped !== null;
+    rest = unwrapped ?? rest;
+    const next = leadingActivation(rest, shell);
+    if (!next) return { activation, rest, isWrapped };
+    activation += next;
+    rest = rest.slice(next.length);
   }
-
-  const analysis = analyze(bareCommand, setup);
-  const forbidden = forbiddenCommand(analysis);
-  if (forbidden) return { action: "deny", reason: forbidden, analysis };
-  if (analysis.invocations.length === 0) return { action: "allow", analysis };
-  return evaluateInstall(bareCommand, unwrapped !== null, analysis, setup);
 }
 
 /** For a command that installs: stop it, let it run as it is, or put the shims first on PATH. */

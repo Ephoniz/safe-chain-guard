@@ -176,12 +176,28 @@ test("installs in Monitor are denied, because Claude Code ignores the rewrite th
 
 test("interactive shells are refused on Codex only, because it does not show what is typed into them", () => {
   const inCodex: ToolCall = { agent: "codex" };
-  for (const command of ["bash", "bash -i", "sh", "python3", "cmd /k echo hi"])
+  for (const command of [
+    "bash",
+    "bash -i",
+    "sh",
+    "python3",
+    "python3 -i",
+    "node",
+    "node -i",
+    "cmd /k echo hi",
+  ])
     assert.equal(ask(command, inCodex), "deny", command);
   for (const command of ["pwsh", "powershell -NoExit -Command ls", "cmd"])
     assert.equal(ask(command, { agent: "codex", tool: "PowerShell", computer: WINDOWS }), "deny", command);
   assert.equal(ask("bash"), "pass", "Claude Code");
-  for (const command of ["bash ./build.sh", "python3 app.py", "bash --version"])
+  for (const command of [
+    "bash ./build.sh",
+    "python3 app.py",
+    "bash --version",
+    "node a.js",
+    "node < a.js",
+    "bun",
+  ])
     assert.equal(ask(command, inCodex), "pass", command);
 });
 

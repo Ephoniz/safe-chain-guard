@@ -11,6 +11,7 @@ import {
 } from "./bash-words.ts";
 import { newSegment, type Reader, type Shell } from "./reader.ts";
 import { findSubstitutions } from "./substitution.ts";
+import type { Word } from "./types.ts";
 
 /**
  * bash, and with it sh, dash and zsh. The rules say where one of those reads a line in another way
@@ -52,7 +53,9 @@ function space(reader: Reader): boolean {
 function newline(reader: Reader): boolean {
   const isWindowsNewline = reader.lookingAt("\r\n");
   if (reader.char !== "\n" && !isWindowsNewline) return false;
+  const { words } = reader.segment;
   reader.takeOperator("\n", isWindowsNewline ? 2 : 1);
+  noteOpenIndex(words, reader);
   const bodies = takeHeredocBodies(reader);
   for (const body of reader.isInside ? [] : bodies) {
     for (const command of findSubstitutions(body, reader, INSIDE_DOUBLE_QUOTES)) {
@@ -61,6 +64,13 @@ function newline(reader: Reader): boolean {
   }
   reader.startSegment();
   return true;
+}
+
+const OPEN_INDEX = /^\w+\[[^\]]*$/;
+
+/** In `a[1 # ]= npm install x`, the spaces, comments and newlines belong to the index of the array. */
+function noteOpenIndex(words: Word[], reader: Reader): void {
+  if (words.some(({ raw }) => OPEN_INDEX.test(raw))) reader.problems.push("the open index of an array");
 }
 
 /** `# ...`, but not `a#b`. */
@@ -73,6 +83,7 @@ function comment(reader: Reader): boolean {
     reader.problems.push("a ) in a comment inside $( )");
   }
   if (reader.openExpression?.kind === "arithmetic") reader.problems.push("a # inside (( ))");
+  noteOpenIndex(reader.segment.words, reader);
   reader.skipTo(end);
   return true;
 }

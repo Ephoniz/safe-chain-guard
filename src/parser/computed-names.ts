@@ -17,6 +17,8 @@ export function pointsToInstall(arg: string): boolean {
 /** Whether a program with a computed name may be a package manager. */
 export function couldBeManager({ text, dynamic }: Word, args: string[], facts: CommandFacts): boolean {
   if (facts.variables.holdsManager || args.some(pointsToInstall)) return true;
+  // In `'npm i x' | % { iex $_ }` it can be anything that the command names
+  if (text === "$_" && facts.mentionsManager) return true;
   const name = text.replace(QUOTES, "");
   // `{npm,i,x}` becomes several words, and `n$(x)pm` can be `npm`
   const readings = [name.replace(/[{},]/g, " "), text.replace(EXPANSION, "").replace(QUOTES, "")];

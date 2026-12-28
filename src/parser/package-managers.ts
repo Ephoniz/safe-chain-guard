@@ -14,7 +14,7 @@ import { findInstallBehindManager } from "./hidden-installs.ts";
 import { type EntryPoint, findPythonEntryPoint, findPythonTarget } from "./interpreters.ts";
 import { describeEntryPoint, describeInstall, type Install } from "./invocations.ts";
 import { baseName, hasPath, isComputed, normalizeExecutableName } from "./names.ts";
-import { isAliasEscape, readsPipe, type StartedCall } from "./program-call.ts";
+import { isAliasEscape, type StartedCall } from "./program-call.ts";
 import { set } from "./programs.ts";
 
 /** `npm install x` */
@@ -46,13 +46,9 @@ export function readPackageManager(call: StartedCall, facts: CommandFacts, findi
 
 /** `python -m pip install x`, and Python itself */
 export function readPython(call: StartedCall, facts: CommandFacts, findings: Findings): Verdict {
-  const { segment, argTexts } = call;
-  const target = findPythonTarget(argTexts);
+  const target = findPythonTarget(call.argTexts);
   const entryPoint = target && "script" in target ? findPythonEntryPoint(target.script, target.args) : null;
   if (entryPoint) return addEntryPoint(call, entryPoint, findings);
-  if (argTexts.length === 0 && segment.stdin.length === 0 && !readsPipe(segment)) {
-    findings.opensInteractiveShell = true;
-  }
   if (target && "module" in target) {
     return readPythonModule(call, target.module, target.args, facts, findings);
   }

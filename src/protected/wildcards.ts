@@ -43,6 +43,9 @@ function wildcardSource(wildcard: string): string {
   return `(?:${choices.map(toSource).join("|")})`;
 }
 
+/** Whether a pattern such as `*.json` can stand for this name. */
+export const matchesName = (pattern: string, name: string): boolean => readName(pattern).matches.test(name);
+
 export function matchWildcardPath(raw: string, ctx: PathContext): PathHit | null {
   if (raw.length > MAX_PATTERN_LENGTH) return { kind: "hook-config", relation: "inside" };
   const rules = pathRules(ctx.platform);

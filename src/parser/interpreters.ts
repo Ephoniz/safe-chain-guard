@@ -6,9 +6,17 @@ import type { ProgramCall } from "./program-call.ts";
 import { INTERPRETERS, set } from "./programs.ts";
 import type { WorkBudget } from "./work-budget.ts";
 
+/** It can run code from its arguments, from a pipe or from the keyboard. */
+export const runsCode = (name: string): boolean =>
+  INTERPRETERS.has(name) || isPythonBinary(name) || name === "bun";
+
+/** `python3` and `node -i`, but not `bun`, which then prints its help. */
+export const runsWhatIsTyped = ({ name, argTexts }: ProgramCall): boolean =>
+  runsCode(name) && name !== "bun" && argTexts.every((arg) => arg === "-i");
+
 /** `python -c "os.system('npm install x')"`: the code runs an install that no shim sees. */
 export function runsInstallFromCode({ name, argTexts, segment }: ProgramCall): boolean {
-  if (!INTERPRETERS.has(name) && !isPythonBinary(name) && name !== "bun") return false;
+  if (!runsCode(name)) return false;
   return [...segment.stdin, ...inlineCode(name, argTexts)].some(codeRunsInstall);
 }
 

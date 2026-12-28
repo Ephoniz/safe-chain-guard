@@ -45,8 +45,24 @@ export function isExpression({ segment, dialect, via, program, name, args }: Sta
   const isCalled = segment.called || segment.precedingOperator === "&";
   if (dialect !== "powershell" || isCalled || via.size > 0) return false;
   if (ALL_PACKAGE_MANAGERS.has(name) && args.length > 0) return false;
-  return /^(?:\$|@?["'\u2018-\u201e])/.test(program.raw);
+  // In `$x.'a' = npm install x` the lexer does not see the assignment, and what follows it runs
+  const start = afterAssignment([program, ...args]) ?? program.raw;
+  return EXPRESSION_START.test(start) || OPERATOR.test(start);
 }
+
+/** The first word after the `=`, or null when nothing is assigned. */
+function afterAssignment(words: Word[]): string | null {
+  const at = words.findIndex(({ raw }) => ASSIGNS.test(raw));
+  if (at < 0) return null;
+  return words[at]?.raw.replace(ASSIGNS, "") || (words[at + 1]?.raw ?? "");
+}
+
+/** `$x`, `'text'`, `@"`, `[IO.File]::ReadAllText`. But `[Diagnostics.Process]::Start` runs a program. */
+const EXPRESSION_START = /^(?:\$|@?["'\u2018-\u201e]|\[[\w.]+\](?!::Start\b))/i;
+/** A `=` outside quotes that is not part of `==` or `>=` */
+const ASSIGNS = /^(?:[^'"=<>!]|'[^']*'|"[^"]*")*=(?!=)/;
+/** What stands after the parentheses in `(Get-Content x) -match 'y'` */
+const OPERATOR = /^-[ci]?(?:not)?(?:match|like|contains|eq|ne|replace|split|join|and|or)$/i;
 
 /** Nothing stands before the program, and its name is written in the usual way. */
 export function isUnprefixed({ program, env, via }: StartedCall): boolean {
@@ -195,8 +211,22 @@ function skipLauncher(name: string, words: Word[], at: number): Skipped | null {
   return { prefix: "other", next: next + env.length, env, assignmentsAllowed: false };
 }
 
+/** The same call, but of the program and the arguments in these words. */
+export function callOf(call: StartedCall, [program, ...args]: Word[]): StartedCall | null {
+  if (!program) return null;
+  const name = normalizeExecutableName(program.text);
+  return { ...call, program, name, args, argTexts: args.map((arg) => arg.text) };
+}
+
+/** What a launcher starts: `grep x` in `xargs -0 grep x`. Null when that is not certain. */
+export function startedBy(call: StartedCall): StartedCall | null {
+  const { options } = launcher(call.name);
+  const at = options ? findProgramAfter(call.args, 0, options) : null;
+  return at === null ? null : callOf(call, call.args.slice(at));
+}
+
 /** Index of the program that a launcher starts, or null when an option is not known. */
-export function findProgramAfter(words: Word[], start: number, options: KnownOptions): number | null {
+function findProgramAfter(words: Word[], start: number, options: KnownOptions): number | null {
   let at = start;
   while (textAt(words, at).startsWith("-") && textAt(words, at) !== "--") {
     if (options.withValue?.test(textAt(words, at))) at += 2;

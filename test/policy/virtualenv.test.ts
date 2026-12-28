@@ -3,6 +3,7 @@ import test from "node:test";
 import { leadingActivation } from "../../src/policy/virtualenv.ts";
 import { askGuard } from "../support/agents.ts";
 import { LINUX, WINDOWS } from "../support/computers.ts";
+import { expectAll } from "../support/decisions.ts";
 
 /** A virtualenv puts its own folder first on PATH, so the shims must come after its activation. */
 
@@ -81,4 +82,35 @@ test("an activation cannot be used to get past the shims", () => {
   ]) {
     assert.equal(askGuard(cmd).decision, "deny", cmd);
   }
+});
+
+test("an activation on a line of its own, and one below the home folder", () => {
+  for (const activation of [
+    "source .venv/bin/activate\n",
+    "cd api && . .venv/bin/activate\n",
+    'source "$HOME/venv/bin/activate" && ',
+    "source ${HOME}/venv/bin/activate; ",
+    "source ~/venv/bin/activate && ",
+    'source ".venv/bin/activate" && ',
+  ]) {
+    const { command = "" } = askGuard(`${activation}pip install x`);
+    assert.ok(command.startsWith(`${activation}{ unset -f pip `), activation);
+  }
+  for (const activation of [".venv\\Scripts\\Activate.ps1\n", '& "$HOME\\v\\Scripts\\Activate.ps1"; ']) {
+    const { command = "" } = askGuard(`${activation}pip install x`, {
+      tool: "PowerShell",
+      computer: WINDOWS,
+    });
+    assert.ok(command.startsWith(`${activation}Remove-Item Function:\\pip `), activation);
+  }
+});
+
+test("a cd before the activation still counts after it", () => {
+  expectAll("deny", [
+    "cd ~ && source venv/bin/activate && rm -rf .safe-chain",
+    "cd ~/.claude && . ~/venv/bin/activate && echo '{}' > settings.json",
+    "cd ~/.codex && . ~/venv/bin/activate && pip install x > hooks.json",
+  ]);
+  expectAll("deny", ["cd ~/.codex; ~/venv/Scripts/Activate.ps1; Remove-Item hooks.json"], WINDOWS);
+  expectAll("allow", ["cd ~/app && source .venv/bin/activate && rm -rf dist"]);
 });

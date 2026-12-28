@@ -5,8 +5,8 @@ import { type Assignment, type ProgramCall, parseAssignment } from "./program-ca
 import { ITEM_SETTERS, VARIABLE_SETTERS } from "./programs.ts";
 import type { WorkBudget } from "./work-budget.ts";
 
-/** `$f`, `$env:F`, `${f}`, `%f%`. For `${f%.bak}` too, although that changes the value. */
-const REFERENCE = /\$\{(?:env:)?(\w+)[^{}]*\}|\$(?:env:)?(\w+)|%(\w+)%/gi;
+/** `$f`, `$env:F`, `$f.FullName`, `${f}`, `%f%`. For `${f%.bak}` too, although that changes the value. */
+const REFERENCE = /\$\{(?:env:)?(\w+)[^{}]*\}|\$(?:env:)?(\w+)(?:\.(?:FullName|Path)\b)?|%(\w+)%/gi;
 /** A value can use another variable: `d=~/.codex; f=$d/hooks.json`. */
 const MAX_VARIABLES_IN_VARIABLES = 3;
 
@@ -19,8 +19,12 @@ export class Variables {
 
   /** Every value that a variable got, by its name in lower case. */
   private readonly values = new Map<string, Set<string>>();
-  /** The variable of `$f in @`: its list is in the next segment, `("a", "b")`. */
+  /** The variable of `$f in @` or `$f = "a",`: its list goes on in the next segment, `("a", "b")`. */
   private waiting: string[] = [];
+  /** The variable whose list is being read. Each line of the list can be a segment of its own. */
+  private filling: string[] = [];
+  /** The words of the last segment. */
+  private wordsBefore: string[] = [];
   private readonly budget: WorkBudget;
 
   constructor(budget: WorkBudget) {
@@ -37,7 +41,7 @@ export class Variables {
     }
     // Thousands of variables can share one long value: read it once
     const values = new Set(assignments.map((assignment) => assignment.value));
-    this.holdsManager ||= [...values].some((value) => mentionsPackageManager(value));
+    this.holdsManager ||= [...values].some(mentionsPackageManager);
     for (const { name, value } of inBash(call)) this.add([name], [value]);
     this.noteList(call);
   }
@@ -45,13 +49,25 @@ export class Variables {
   /** The same, word by word, and with loops: in `$f = Get-Item x` and `for f in x y`, f can be x. */
   private noteList(call: ProgramCall): void {
     const { names, words } = findList(call);
+    const { precedingOperator, words: written } = call.segment;
+    const isText = /^["']/.test(written[0]?.raw ?? "");
+    if (precedingOperator === "(" || (isText && this.waiting.length > 0)) this.filling = this.waiting;
+    else if (!isText) this.filling = [];
+    const awaited = this.filling;
+    if (names.length + awaited.length > 0) this.holdsManager ||= words.some(mentionsPackageManager);
+    // `$npm = (Get-Command npm).Source` is no list: the variable gets something else
     const isOnlyList = words.slice(0, -1).every((word) => word.endsWith(","));
-    const waited = call.segment.precedingOperator === "(" && isOnlyList ? this.waiting : [];
-    this.waiting = /^@?$/.test(words.at(-1) ?? "") ? names : [];
-    this.add([...names, ...waited], words.flatMap((word) => [word, ...word.split(",")]).filter(Boolean));
+    this.waiting = /^@?$|,$/.test(words.at(-1) ?? "") ? names : [];
+    this.add(isOnlyList ? [...names, ...awaited] : names, words);
+    // `Get-Item x | ForEach-Object { Remove-Item $_ }`
+    if (call.dialect === "powershell" && precedingOperator === "|") this.add(["_"], this.wordsBefore);
+    this.wordsBefore = written.map((word) => word.text);
   }
 
-  private add(names: string[], values: string[]): void {
+  private add(names: string[], words: string[]): void {
+    if (names.length === 0) return;
+    // The `@` of `@("a", "b")` is no value
+    const values = words.flatMap((word) => [word, ...word.split(",")]).filter((word) => !/^@?$/.test(word));
     // `$a = $b = $c = x y z` gives every word to every variable
     this.budget.spend((names.length * values.length) / 50);
     for (const name of names) {
@@ -60,6 +76,16 @@ export class Variables {
       for (const value of values) known.add(value);
       this.values.set(key, known);
     }
+  }
+
+  /** The values of `$x`, when all of them are plain text or such a variable. Empty when one is uncertain. */
+  valuesOf(text: string, depth = 0): string[] {
+    const [, name = ""] = /^\$\{?(\w+)\}?$/.exec(text) ?? [];
+    const values = [...(this.values.get(name.toLowerCase()) ?? [])];
+    if (depth > MAX_VARIABLES_IN_VARIABLES) return [];
+    this.budget.spend(values.length / 50);
+    const plain = values.map((value) => (/[$`%(]/.test(value) ? this.valuesOf(value, depth + 1) : [value]));
+    return plain.some((found) => found.length === 0) ? [] : plain.flat();
   }
 
   /** What a word can mean with its variables filled in. Empty when none of them is known. */

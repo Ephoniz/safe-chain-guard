@@ -88,9 +88,9 @@ test("a directory change or an output filter may stand next to an install, other
     "npm i x | grep $F",
     "npm i x | head a*",
     "npx x | tail",
+    "npm i x | tee log",
   ]);
   expectFinding("mixed", [
-    "npm i x | tee log",
     "npm i x | sort",
     "npm i x | ./tail",
     "npm i x && tail",
@@ -156,6 +156,6 @@ test("before an install, only cd passes", () => {
 test("behind the pipe of an install, only filters and cd pass", () => {
   const names = PROGRAMS.filter((name) => !PREFIXES.includes(name));
   const passed = names.filter((name) => decide(`npm ci | ${name} x`) !== "deny");
-  const harmless = [...programs.OUTPUT_FILTERS, ...programs.NAVIGATION];
+  const harmless = [...programs.OUTPUT_FILTERS, ...programs.OUTPUT_SAVERS, ...programs.NAVIGATION];
   assert.deepEqual([...new Set(passed)].sort(), harmless.sort());
 });

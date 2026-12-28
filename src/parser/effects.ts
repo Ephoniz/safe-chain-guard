@@ -50,7 +50,16 @@ function describeChanger(call: StartedCall): Effect {
   const operands = named.filter((arg) => !arg.text.startsWith("-"));
   const copiesOneFile = PLAIN_COPIERS.has(name) && operands.length === 2 && args.every(isPlainCopyArgument);
   const targets = copiesOneFile ? named.filter((arg) => arg !== operands[0]) : named;
-  return { action: findAction(call), targets, operands };
+  return { action: findAction(call), targets: [...targets, ...savedUnderOwnName(call)], operands };
+}
+
+/** `curl -O https://x/.npmrc` and `wget https://x/.npmrc` write `.npmrc`. */
+function savedUnderOwnName({ name, args, argTexts }: StartedCall): Word[] {
+  const namesOutput = argTexts.some((arg) => /^(?:-[a-zA-Z]*O|--remote-name)/.test(arg));
+  // The same letter means the opposite: `wget -O file`
+  if (name === "curl" ? !namesOutput : name !== "wget" || namesOutput) return [];
+  const addresses = args.filter(({ text }) => /^https?:/i.test(text));
+  return addresses.map((word) => ({ ...word, text: word.text.replace(/[?#].*$/, "").replace(/^.*\//, "") }));
 }
 
 /** Names that are also common arguments or options of other programs: `timeout 5 make install`. */

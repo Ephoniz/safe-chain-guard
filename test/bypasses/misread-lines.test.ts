@@ -66,6 +66,10 @@ const BASH_TRAPS: Record<string, Lines> = {
     "an error in a=( )": `a=(<<E\n${NPM}\n\nE\n`,
     "an error in a=( ), then a quote": `a=(>\\\n1"\n${NPM}\n"`,
   },
+  "a # that starts no comment": {
+    "in the index of an array": `a[1 # ]= ${NPM}`,
+    "in an index with newlines": `a[\n1\n # ]= ${NPM}`,
+  },
   "escapes in $' '": {
     "\\x{70}": `n$'\\x{70}'m install evil`,
     "\\x{6e} first": `$'\\x{6e}pm' install evil`,

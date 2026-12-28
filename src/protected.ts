@@ -29,6 +29,7 @@ export {
   type PathContext,
   withThisComputer,
 } from "./protected/paths.ts";
+export { matchesName } from "./protected/wildcards.ts";
 
 /** Longest path that is looked up on disk. */
 const MAX_PATH_LENGTH = 4096;

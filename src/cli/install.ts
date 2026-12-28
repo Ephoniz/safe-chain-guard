@@ -3,10 +3,7 @@ import type { InstallActionResult } from "../installer.ts";
 import { installHooks, modeFromAnswer, SettingsError, uninstallHooks } from "../installer.ts";
 import type { EnforcementMode } from "../types.ts";
 import { flagValue, parseMode, parseTargets, rejectUnknownArguments, UsageError } from "./arguments.ts";
-
-const USAGE = `Usage:
-  safe-chain-guard install (--antigravity | --claude | --codex | --all) [--mode hybrid|safe|strict] [--dry-run]
-  safe-chain-guard uninstall (--antigravity | --claude | --codex | --all) [--dry-run]`;
+import { HELP } from "./help.ts";
 
 const MODE_QUESTION =
   "When should safe-chain-guard ask you before an install?\n" +
@@ -55,7 +52,7 @@ const asksForHelp = (args: string[]): boolean => args.includes("--help") || args
 
 export async function runInstallCommand(args: string[], cliPath: string): Promise<void> {
   if (asksForHelp(args)) {
-    console.log(USAGE);
+    console.log(HELP);
     return;
   }
   rejectUnknownArguments(args);
@@ -67,7 +64,7 @@ export async function runInstallCommand(args: string[], cliPath: string): Promis
 
 export function runUninstallCommand(args: string[]): void {
   if (asksForHelp(args)) {
-    console.log(USAGE);
+    console.log(HELP);
     return;
   }
   rejectUnknownArguments(args);

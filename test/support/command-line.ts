@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { installSafeChain, withTempFolder } from "./folders.ts";
+import { addGitBashShims, installSafeChain, withTempFolder } from "./folders.ts";
 
 const CLI = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
 export type Cli = (args: string[], input?: unknown) => { status: number | null; out: string; err: string };
@@ -9,6 +9,7 @@ export type Cli = (args: string[], input?: unknown) => { status: number | null; 
 export function withGuard(run: (home: string, cli: Cli) => void): void {
   withTempFolder((home) => {
     installSafeChain(home, process.platform, ["npm", "npx"]);
+    addGitBashShims(home);
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home };
     delete env.SAFE_CHAIN_GUARD_MODE;
     delete env.SAFE_CHAIN_GUARD_SHELL;

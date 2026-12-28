@@ -2,32 +2,37 @@
 
 ## 0.5.0
 
-If you use 0.3.0 or 0.4.0, update. No reinstall is needed after updating a global install, but run `safe-chain-guard doctor`: it finds more now.
+If you use 0.3.0 or older, update. A global install needs no reinstall of the hooks, but run `safe-chain-guard doctor` afterwards: it finds more now.
 
 ### Security
-A review of the whole code, by hand and by comparing it with real shells, found more ways around the guard. All of these are closed:
+The whole code was reviewed again, and compared with real bash, dash and PowerShell. That found more ways around the guard, all closed now:
 - Text past an internal limit was not looked at, and some long commands took longer than the hook timeout, after which Codex carries on. Now everything is read within a fixed amount of work, or refused.
 - Comments, heredocs, quotes and substitutions end where bash, PowerShell or cmd end them.
-- `cd`, variables and scripts behind another program (`timeout`, `xargs`, `Invoke-Expression`) are followed to protected files and to installs.
-- Shortened options and more npm, pnpm, yarn and pip settings that change the registry, also behind other options and through `python -m pip`.
-- Inline Python, Node, Perl and PHP code is read by what it does: start a program, or change a file.
+- `cd`, variables, pipes and scripts behind another program (`timeout`, `xargs`, `Invoke-Expression`) are followed to installs and to protected files.
+- Shortened options, and more npm, pnpm, yarn and pip settings that change the registry, also behind other options and through `python -m pip`.
+- Inline Python, Node, Perl, Ruby and PHP code is read by what it does: start a program, or change a file.
 - Tool calls with more than one command, or with a command that is not text.
-- `doctor` said "pass" when hooks were turned off with `disableAllHooks`, when a hook did not cover every tool, when a settings file could not be read, and when only some shims were missing or replaced.
+- `doctor` said "pass" when hooks were turned off with `disableAllHooks`, when a hook did not cover every tool, when a settings file could not be read, and when a shim was missing or replaced.
 
 ### Fixed
-- Fewer false alarms: `find / -exec grep`, `find / -name npm`, `timeout 300 npm ci`, PowerShell text that mentions `npm install`, reading a protected file with `bash -c`, copying to a network share, and editing files that mention an install.
+- Fewer false alarms. These run now: `timeout 300 npm ci`, `npm ci | tee log.txt`, `find / -exec grep`, `find / -name npm`, PowerShell text that mentions `npm install`, reading a protected file with `bash -c`, copying to a network share, and code that only edits text about installs.
+- An install after a virtualenv activation on its own line.
 - `install` stops with one clear sentence when a settings file is broken or an option is unknown, before it changes anything. A linked settings file stays a link.
 
 ### Changed
-- `check` gives the same answer as the hook, also for commands that must run alone.
-- `doctor` can fail on computers where 0.4.0 passed. It says what to do.
-- The library exports less: what the hook, `check`, `doctor` and `install` need.
+- `check` gives the same answer as the hook, also for commands that must run alone. With `--harness` it shows what that agent is told.
+- An unknown `--mode` in a hook now means `safe`. Before, a typo gave the weakest mode.
+- `doctor` can fail on computers where it passed before. It says what to do.
+- Some rules are gone that only an expert attacker would run into, to keep the code readable. The README says what the guard is for.
+- The library exports less, and some fields of `check` have clearer names (`installsAlone`, `isPlainInstall`).
 
 ### For contributors
-- The code is split into small files with one job each, checked by a linter that limits how complex a function may be. [CONTRIBUTING.md](CONTRIBUTING.md) has a map.
+- The code is split into small files with one job each, and a linter limits how complex a function may be. [CONTRIBUTING.md](CONTRIBUTING.md) has a map.
 - `npm run compare` shows every answer that changed between two versions.
 
 ## 0.4.0
+
+Never published on its own: 0.5.0 includes it.
 
 ### Changed
 - Installs follow the permission mode of the agent instead of always asking.
@@ -45,8 +50,6 @@ A review of the whole code, by hand and by comparing it with real shells, found 
 - Installs started with Claude Code's Monitor tool are denied. Claude Code ignores rewritten commands there, so Safe Chain never saw them.
 - A protected path padded with `/./` past 4,096 characters was not recognized.
 - Codex: `powershell -NoExit -File script.ps1` leaves a shell open and is denied, like other interactive shells.
-
-No reinstall is needed after updating a global install.
 
 ## 0.3.0
 

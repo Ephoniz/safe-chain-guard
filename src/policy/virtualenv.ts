@@ -6,14 +6,17 @@ import type { CommandAnalysis, ShellFlavor } from "../types.ts";
  */
 
 /** Plain characters only, so that nothing can hide in the part that is not wrapped. */
-const PLAIN_PATH = String.raw`(?:[A-Za-z]:)?[\w.~\\/-]+`;
+const PLAIN_PATH = String.raw`(?:[A-Za-z]:|\$HOME|\$\{HOME\}|\$env:USERPROFILE)?[\w.~\\/-]+`;
+const quotable = (path: string): string => `(?:${path}|"${path}"|'${path}')`;
+const scriptIn = (name: string): string =>
+  quotable(String.raw`${PLAIN_PATH}[\\/](?:bin|Scripts)[\\/]${name}`);
 
-const BASH_CD = String.raw`(?:cd\s+${PLAIN_PATH}\s*&&\s*)?`;
-const BASH_ACTIVATE = String.raw`(?:source|\.)\s+${PLAIN_PATH}/(?:bin|Scripts)/activate\s*(?:&&|;)\s*`;
+const BASH_CD = String.raw`(?:cd[ \t]+${quotable(PLAIN_PATH)}\s*&&\s*)?`;
+const BASH_ACTIVATE = String.raw`(?:source|\.)[ \t]+${scriptIn("activate")}[ \t]*(?:&&|;|\n)\s*`;
 
-const POWERSHELL_CD = String.raw`(?:(?:cd|Set-Location)\s+${PLAIN_PATH}\s*;\s*)?`;
-const POWERSHELL_SCRIPT = String.raw`${PLAIN_PATH}[\\/](?:bin|Scripts)[\\/]Activate\.ps1`;
-const POWERSHELL_ACTIVATE = String.raw`(?:[.&]\s+)?${POWERSHELL_SCRIPT}\s*;\s*`;
+const POWERSHELL_CD = String.raw`(?:(?:cd|Set-Location)[ \t]+${quotable(PLAIN_PATH)}\s*;\s*)?`;
+const POWERSHELL_SCRIPT = scriptIn(String.raw`Activate\.ps1`);
+const POWERSHELL_ACTIVATE = String.raw`(?:[.&][ \t]+)?${POWERSHELL_SCRIPT}[ \t]*(?:;|\r?\n)\s*`;
 
 /**
  * - `source .venv/bin/activate && ...`, `cd api && . venv/bin/activate && ...`

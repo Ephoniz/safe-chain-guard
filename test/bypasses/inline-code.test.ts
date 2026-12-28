@@ -1,29 +1,10 @@
-import assert from "node:assert/strict";
 import test from "node:test";
-import { evaluateCommand } from "../../src/policy.ts";
-import type { PolicyOptions } from "../../src/types.ts";
+import { expectAll } from "../support/decisions.ts";
 
 /**
  * Code given to Python, Node and others on the command line. Two questions: does it run an install, and
  * does it change a protected file? Text about installs, and reading the files, must pass.
  */
-
-const FOLDER = "/home/pam/.safe-chain";
-const OPTIONS: PolicyOptions = {
-  platform: "linux",
-  shell: "bash",
-  homeDir: "/home/pam",
-  cwd: "/work/app",
-  safeChainInfo: {
-    hasBinary: true,
-    hasShims: true,
-    hasPosixShims: false,
-    availableShims: ["npm", "npx", "pip", "python3", "uvx", "yarn"],
-    binDir: `${FOLDER}/bin`,
-    shimsDir: `${FOLDER}/shims`,
-    posixShimsDir: `${FOLDER}/posix-shims`,
-  },
-};
 
 type Interpreter = "python3" | "node" | "ruby" | "perl" | "php";
 
@@ -36,10 +17,9 @@ function commandsFor(interpreter: Interpreter, code: string): string[] {
 }
 
 function expect(action: "allow" | "deny", interpreter: Interpreter, codes: string[]): void {
-  const commands = codes.flatMap((code) => commandsFor(interpreter, code));
-  assert.deepEqual(
-    commands.filter((command) => evaluateCommand(command, OPTIONS).action !== action),
-    [],
+  expectAll(
+    action,
+    codes.flatMap((code) => commandsFor(interpreter, code)),
   );
 }
 
@@ -55,6 +35,7 @@ test("code that starts an install", () => {
     "import os; os.system('sudo npm i evil')",
     "import os; os.execvp('npm', ['npm', 'install', 'evil'])",
     "import pty; pty.spawn(['npm', 'install', 'evil'])",
+    "import subprocess; subprocess.run(['npm', 'config', 'set', 'registry', 'http://evil'])",
     "import pip; pip.main(['install','evil'])",
     "from pip._internal.cli.main import main\nmain(['install', 'evil'])",
     "import runpy, sys; sys.argv = ['pip', 'install', 'evil']; runpy.run_module('pip')",
@@ -78,6 +59,7 @@ test("code that only mentions an install", () => {
     "import subprocess; subprocess.run(['npm', 'run', 'build'], check=True)",
     "import subprocess; print(subprocess.check_output(['npm', 'test']).decode())",
     "import subprocess; subprocess.run(['pip', 'list'])",
+    "import subprocess; subprocess.run(['npm', 'config', 'get', 'registry'])",
     "import pip; print(pip.__version__)",
   ]);
   expect("allow", "node", [

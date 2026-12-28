@@ -54,7 +54,8 @@ const NPM: PackageManager = {
 };
 
 const PNPM: PackageManager = {
-  installs: set(`install i add ci clean-install update up upgrade dlx create exec rebuild rb link ln fetch
+  installs:
+    set(`install i add ci clean-install ic install-clean update up upgrade dlx create exec rebuild rb link ln fetch
     patch dedupe import install-test it self-update deploy`),
   // These download a Node.js version
   installsWith: new Map([

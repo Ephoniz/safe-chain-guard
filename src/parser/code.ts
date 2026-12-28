@@ -1,5 +1,5 @@
 /** Reads code in other languages, as far as needed to see installs and changed files. */
-import { ALL_PACKAGE_MANAGERS, detectSubcommand } from "../tools.ts";
+import { ALL_PACKAGE_MANAGERS, changesRegistryConfig, detectSubcommand } from "../tools.ts";
 import { MANAGER_NAMES, normalizeExecutableName } from "./names.ts";
 
 /** What starts another program. Code that only writes or replaces the text `npm install` has none of it. */
@@ -20,7 +20,10 @@ const YARN_ALONE = /["'`]yarn["'`]\s*[\])]/;
 /** How many words after `npm` can belong to it: `'npm', '--prefix', 'web', 'install'`. */
 const WORDS_OF_A_CALL = 20;
 
-/** Whether source code starts an install. Text about installs is no reason to stop it. */
+/**
+ * Whether source code starts an install, or changes where installs come from.
+ * Text about installs is no reason to stop it.
+ */
 export function codeRunsInstall(code: string): boolean {
   if (CALLS_PIP.test(code) && PIP_INSTALLS.test(code)) return true;
   if (!STARTS_PROGRAM.some((start) => start.test(code))) return false;
@@ -33,7 +36,8 @@ function namesInstall(call: string): boolean {
     const tool = normalizeExecutableName(word);
     if (tool === "corepack") return true;
     if (!ALL_PACKAGE_MANAGERS.has(tool)) return false;
-    return detectSubcommand(tool, words.slice(at + 1, at + WORDS_OF_A_CALL), true) !== null;
+    const args = words.slice(at + 1, at + WORDS_OF_A_CALL);
+    return detectSubcommand(tool, args, true) !== null || changesRegistryConfig(tool, args);
   });
 }
 

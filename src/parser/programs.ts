@@ -28,7 +28,7 @@ export const INTERPRETERS = set("node nodejs deno perl ruby php lua osascript");
 /** Words of the shell language that stand before a program without changing it. */
 export const KEYWORDS: Record<Dialect, ReadonlySet<string>> = {
   bash: set("! if then elif else fi do done while until time"),
-  powershell: set("else do try catch finally return begin process end trap"),
+  powershell: set("else do try catch finally return begin process end trap ."),
   cmd: set("do else call"),
 };
 
@@ -47,24 +47,26 @@ export const OUTPUT_FILTERS: ReadonlySet<string> = new Set([
   ...PATTERN_FILTERS,
   ...set("tail head cat select-object select out-string measure-object wc more out-null"),
 ]);
+/** They may too, but they save the output in a file, like `> log.txt`. */
+export const OUTPUT_SAVERS = set("tee tee-object out-file");
 
 /** They print, search or compare. What `sed -i`, `git checkout` and others change is in `writing-forms.ts`. */
 const READERS = set(`
   echo printf cat bat head tail less more man tldr type nl tac cut strings od hexdump grep egrep fgrep
-  findstr rg ag ack jq yq sed awk gawk sort comm diff cmp wc ls ll dir tree stat file du df basename dirname
-  readlink realpath which where where.exe hash test [ [[ md5sum sha1sum sha256sum shasum cksum write-host
-  write-output write-verbose write-error write-warning write-information throw notify-send get-content gc
-  get-childitem gci get-item gi get-itemproperty get-filehash get-acl get-command gcm get-help select-string
-  sls select-object measure-object compare-object convertfrom-json format-hex test-path resolve-path git gh
-  docker podman code
+  findstr rg ag ack jq yq sed awk gawk sort comm diff cmp wc ls ll dir tree stat file du df basename
+  dirname readlink realpath which where where.exe hash test [ [[ md5sum sha1sum sha256sum shasum cksum
+  write-host write-output write-verbose write-error write-warning write-information throw notify-send say
+  logger get-content gc get-childitem gci get-item gi get-itemproperty get-filehash get-acl get-command
+  gcm get-help select-string sls select-object measure-object compare-object convertfrom-json join-path
+  split-path format-hex test-path resolve-path git gh docker podman code
 `);
 
 /** Also programs that install something else, or that work on another machine. */
 export const NOT_SEARCHED: ReadonlySet<string> = new Set([
   ...READERS,
   ...set(`
-  glab hub touch mkdir set-content add-content open kubectl ssh docker-compose brew apt apt-get dnf yum
-  pacman apk choco winget scoop nix
+  glab hub touch mkdir set-content add-content new-item ni open kubectl ssh docker-compose brew apt apt-get
+  dnf yum pacman apk choco winget scoop nix
 `),
 ]);
 

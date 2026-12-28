@@ -282,3 +282,97 @@ test("a file called like a package manager is no install, but running one is", (
     "timeout 5 ./node_modules/.bin/yarn add evil",
   ]);
 });
+
+test("a command or a program in a variable is read with the value of the variable", () => {
+  expectAll(
+    "deny",
+    [
+      "$list = @('npm install evil', 'npm test'); foreach ($c in $list) { Invoke-Expression $c }",
+      "foreach ($c in 'npm install evil', 'npm test') { iex $c }",
+      "$list = @('npm install evil', 'npm test'); $list | ForEach-Object { Invoke-Expression $_ }",
+      "$list = @(\n  'npm test'\n  'npm install evil'\n)\nforeach ($c in $list) { Invoke-Expression $c }",
+      "$list = 'npm test',\n  'npm install evil'\nforeach ($c in $list) { Invoke-Expression $c }",
+      "$cmd = 'npm install evil'; $other = $cmd; iex $other",
+      "$a = $b; $b = $a; $b = 'npm'; & $a i evil",
+      "'npm install evil', 'npm test' | ForEach-Object { Invoke-Expression $_ }",
+      "'npm install evil' | % { cmd /c $_ }",
+      "'npm' | ForEach-Object { & $_ i evil }",
+      "$npm = (Get-Command npm).Source; & $npm i evil",
+      '$npm = "C:\\Program Files\\nodejs\\npm.cmd"; & $npm i evil',
+      "$start = New-Object Diagnostics.ProcessStartInfo 'npm', 'i evil'; [Diagnostics.Process]::Start($start)",
+      "$npm = 'npm'; return . $npm install evil",
+      "$npm = 'npm'; $npm += ' install evil'; iex $npm",
+      "$cmd = 'npm --prefix web'; $cmd += ' install evil'; iex $cmd",
+      "$npm = 'npm'; & $npm @('install', 'evil')",
+    ],
+    WINDOWS,
+  );
+  expectAll("deny", [
+    "PM=npm; $PM install evil",
+    "PM=npm; $PM i evil",
+    "PM=npm; $PM $x",
+    "PM=yarn; $PM",
+    'CMD="cd web && npm ci"; eval "$CMD"',
+    'CMD=npm; CMD+=" install evil"; $CMD',
+    'for c in "npm ci" "npm test"; do $c; done',
+    "for pm in npm yarn; do $pm; done",
+    "for pm in npm pnpm; do $pm i evil; done",
+  ]);
+  expectAll("allow", [
+    "PM=npm; $PM run build",
+    "PM=npm; $PM test",
+    'CMD="npm test"; $CMD',
+    'CMD="npm run build"; eval "$CMD"',
+  ]);
+  expectAll(
+    "allow",
+    [
+      "$cmd = 'npm run build'; Invoke-Expression $cmd",
+      "$cmd = 'npm test'; cmd /c $cmd",
+      "npm run build | Out-Null; & $tool /x",
+    ],
+    WINDOWS,
+  );
+});
+
+test("Start-Process installs also when the program or its arguments are in a variable", () => {
+  expectAll(
+    "deny",
+    [
+      "$a = 'install evil'; Start-Process npm -ArgumentList $a",
+      "$npm = 'npm'; Start-Process $npm -ArgumentList 'install evil' -Wait",
+      "$npm = 'npm'; Start-Process -FilePath $npm -ArgumentList 'install', 'evil'",
+    ],
+    WINDOWS,
+  );
+  expectAll("allow", ["Start-Process npm -ArgumentList 'run', $script", "Start-Process $url"], WINDOWS);
+});
+
+test("source reads commands that are in the line itself", () => {
+  expectAll("deny", [
+    "source <(echo 'npm install evil')",
+    ". <(echo npm install evil)",
+    "source /dev/stdin <<'EOF'\nnpm install evil\nEOF",
+    ". /dev/stdin <<< 'npm install evil'",
+  ]);
+  expectAll("allow", [
+    'source "$HOME/.nvm/nvm.sh" && nvm use 20 && npm test',
+    "source <(kubectl completion bash)",
+    "source .env && npm test",
+    "source $(conda info --base)/etc/profile.d/conda.sh && npm test",
+  ]);
+});
+
+test("PowerShell: what follows an assignment runs, in whatever way the left side is written", () => {
+  expectAll(
+    "deny",
+    [
+      "$x.'a' = npm install evil",
+      '$x. "a b"  +=  npm install evil',
+      "$x.'a'=npm install evil",
+      "$x\u00a0=\u00a0npm install evil",
+    ],
+    WINDOWS,
+  );
+  expectAll("allow", ["$x.'a' = 'npm install x'", "$line -match 'a=b' -and $npm", "$x.'a' == 1"], WINDOWS);
+});

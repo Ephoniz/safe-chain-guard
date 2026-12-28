@@ -4,11 +4,10 @@ import { type PathContext, withThisComputer } from "../protected.ts";
 import { ALL_PACKAGE_MANAGERS, isHelpOrVersionOnly } from "../tools.ts";
 import type { CommandAnalysis } from "../types.ts";
 import type { CommandFacts } from "./command-facts.ts";
-import { couldBeManager } from "./computed-names.ts";
 import { Findings, type Verdict } from "./findings.ts";
 import { findFolderChange } from "./folder-changes.ts";
-import { findUnverifiedWrapper } from "./hidden-installs.ts";
-import { findNodeEntryPoint, runsInstallFromCode } from "./interpreters.ts";
+import { findUnverifiedWrapper, mayBeInstall } from "./hidden-installs.ts";
+import { findNodeEntryPoint, runsInstallFromCode, runsWhatIsTyped } from "./interpreters.ts";
 import { isComputed, isPythonBinary, mentionsPackageManager } from "./names.ts";
 import { addEntryPoint, readCorepack, readPackageManager, readPython } from "./package-managers.ts";
 import {
@@ -21,7 +20,14 @@ import {
   type StartedCall,
   startsProgram,
 } from "./program-call.ts";
-import { EVALUATORS, INTERPRETERS, NAVIGATION, OUTPUT_FILTERS, PATTERN_FILTERS } from "./programs.ts";
+import {
+  EVALUATORS,
+  INTERPRETERS,
+  NAVIGATION,
+  OUTPUT_FILTERS,
+  OUTPUT_SAVERS,
+  PATTERN_FILTERS,
+} from "./programs.ts";
 import { ProtectedPaths } from "./protected-paths.ts";
 import { findShell, type NestedShell, readShellScript } from "./shells.ts";
 import { findTampering } from "./tampering.ts";
@@ -135,7 +141,7 @@ export class Analyzer {
       const call = readCall(segment, dialect, this.facts.folders);
       this.findings.addVerdict(this.readSegment(call, previous, depth));
       this.followFolder(call, parentheses !== null);
-      previous = startsProgram(call) ? call : null;
+      previous = giverOfNames(previous, call);
       if (depth === 0 && afterBackground && invocations.length > installsBefore) {
         this.findings.refuse(
           "An install after a background '&' may not see the Safe Chain PATH. Run installs one at a time.",
@@ -237,6 +243,7 @@ export class Analyzer {
     if (EVALUATORS.has(name)) return this.readEvaluator(call, depth);
     const shell = findShell(name, args);
     if (shell) return this.readShell(call, shell, depth);
+    if (runsWhatIsTyped(call) && !hasInput(call.segment)) this.findings.opensInteractiveShell = true;
 
     // Is it a package manager, by its name or by its file?
     if (isPythonBinary(name)) return readPython(call, this.facts, this.findings);
@@ -249,10 +256,10 @@ export class Analyzer {
   }
 
   /** `$p install x`, `n?m install x` */
-  private readComputedName({ program, argTexts }: StartedCall): Verdict {
-    if (!couldBeManager(program, argTexts, this.facts)) return "other";
+  private readComputedName(call: StartedCall): Verdict {
+    if (!mayBeInstall(call, this.facts)) return "other";
     return this.findings.refuse(
-      `The program name '${program.raw}' cannot be verified next to a package install.`,
+      `The program name '${call.program.raw}' cannot be verified next to a package install.`,
     );
   }
 
@@ -328,6 +335,7 @@ function readHarmlessProgram(call: StartedCall): Verdict | null {
   if (NAVIGATION.has(name) && segment.substitutions.length === 0) {
     return args.length === 1 && !args.some(isComputed) ? "plain" : "unusual";
   }
+  if (OUTPUT_SAVERS.has(name) && readsPipe(segment)) return "unusual";
   if (OUTPUT_FILTERS.has(name) && readsPipe(segment) && !writesFile(segment)) {
     // A filter can be told to read something else than the output of the install
     const operands = args.filter((arg) => isComputed(arg) || !/^(?:-[\w-]+|\d+)$/.test(arg.text));
@@ -335,6 +343,13 @@ function readHarmlessProgram(call: StartedCall): Verdict | null {
     return operands.length === 0 || isPattern ? "plain" : "unusual";
   }
   return null;
+}
+
+/** A filter hands on what it gets: in `ls x | head -1 | xargs rm`, the names come from `ls`. */
+function giverOfNames(previous: StartedCall | null, call: ProgramCall): StartedCall | null {
+  const isFilter = readsPipe(call.segment) && OUTPUT_FILTERS.has(call.name);
+  if (previous && isFilter) return previous;
+  return startsProgram(call) ? call : null;
 }
 
 /** Nothing stands around the program: no variable, `sudo`, file, input or `$(...)`. */

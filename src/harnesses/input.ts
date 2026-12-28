@@ -67,9 +67,13 @@ function readFilePaths(args: Fields): string[] {
 /** `CommandLine` is Antigravity's name for it. */
 export const COMMAND_FIELDS = ["CommandLine", "command", "cmd"];
 
-/** Only text can be checked. The hook denies the call when this throws. */
+/** A call that cannot be checked, so the hook has to deny it. */
+export class UnreadableCall extends Error {}
+
 function readCommand(value: unknown): string[] {
-  if (typeof value === "object" && value !== null) throw new Error("the command of this call is not text.");
+  if (typeof value === "object" && value !== null) {
+    throw new UnreadableCall("The command of this call is not text, so it cannot be checked.");
+  }
   return isFilledText(value) ? [value] : [];
 }
 
@@ -95,8 +99,7 @@ function readAntigravityCall(payload: Fields): ParsedHookInput {
     command: commands[0] ?? null,
     filePaths: readFilePaths(args),
     cwd: readCwd(args.Cwd ?? args.cwd) ?? readCwd(payload.cwd),
-    // The hook knows a batch by its list, and does not rewrite the commands in it
-    rawArgs: typeof args.commands === "string" ? { ...args, commands: [args.commands] } : args,
+    rawArgs: args,
   };
 }
 

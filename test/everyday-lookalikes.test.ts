@@ -5,7 +5,7 @@ import type { PolicyOptions } from "../src/types.ts";
 import { LINUX, WINDOWS } from "./support/computers.ts";
 import { expectAll } from "./support/decisions.ts";
 
-/** Ordinary work that the guard once stopped, each next to the commands like it that must stay denied. */
+/** Ordinary work that looks like an install or a change, next to the commands like it that must be denied. */
 
 test("copying to a network drive has nothing to do with packages", () => {
   expectAll(
@@ -38,6 +38,8 @@ test("looking for a package manager is not running it", () => {
     "find . -name '*.md' -print0 | xargs -0 -n 1 grep -l 'npm install x'",
     "ls | xargs -I{} echo {} npm",
     'notify-send "npm install done"',
+    "say 'npm install finished'",
+    "logger 'npm install done'",
   ]);
   expectAll("allow", ['findstr /i "npm install" *.md'], WINDOWS);
   expectAll("deny", [
@@ -75,6 +77,11 @@ test("PowerShell runs a text or a variable only after & or a point", () => {
       'if ($LASTEXITCODE -ne 0) { throw "npm install failed: $err" }',
       'Write-Error "npm install failed"',
       'Write-Warning "run npm install $x first"',
+      '$text = @"\nRun npm install\n"@\n[System.IO.File]::WriteAllText("C:\\repo\\README.md", $text)',
+      "New-Item -ItemType File -Path a.md -Value 'npm install'",
+      "Get-ChildItem *.md | Where-Object { (Get-Content $_.FullName -Raw) -match 'npm install' }",
+      "(Get-Content a.md) -replace 'npm install', 'npm ci' | Set-Content a.md",
+      "(npm --version) -eq '10' -and (Test-Path npm.log)",
     ],
     WINDOWS,
   );
@@ -87,6 +94,12 @@ test("PowerShell runs a text or a variable only after & or a point", () => {
       "$p = 'npm'; return & $p install evil",
       "$p = 'npm'; throw & $p install evil",
       "$p = 'npm'; if ($x) { exit & $p install evil }",
+      // What stands next to an operator can still run
+      "'a' -match 'b' -and (npm install evil)",
+      "$x -eq (npm install evil)",
+      "(Start-Process cmd) -ArgumentList '/c npm install evil'",
+      "New-Item Alias:n -Value npm",
+      "[scriptblock]::Create('npm install evil').Invoke()",
       "& $p install evil",
       '& "$env:ProgramFiles\\nodejs\\npm.cmd" install evil',
       // Errors in PowerShell, but they run in cmd.exe
@@ -172,17 +185,23 @@ test("a time limit does not change what is installed", () => {
 });
 
 test("an install whose output is filtered", () => {
-  expectAll("rewrite", ["npm ci |& tail -5", "npm ci 2>&1 | grep -i error | head -3"]);
+  expectAll("rewrite", [
+    "npm ci |& tail -5",
+    "npm ci 2>&1 | grep -i error | head -3",
+    "npm ci |& tee log.txt",
+    "npm ci 2>&1 | tee -a log.txt | tail -3",
+  ]);
   expectAll(
     "rewrite",
     [
       "npm install 2>&1 | Select-String error",
       "npm install 2>&1 | sls -Pattern error",
       "npm install 2>&1 | findstr error",
+      "npm install 2>&1 | Tee-Object -FilePath log.txt",
     ],
     WINDOWS,
   );
-  expectAll("deny", ["npm ci |& tee log.txt", "npm ci |& sh"]);
+  expectAll("deny", ["npm ci |& tee .npmrc", "npm ci |& sh"]);
 
   const isPlain = (command: string, options: PolicyOptions): boolean | undefined =>
     evaluateCommand(command, options).analysis?.isPlainInstall;

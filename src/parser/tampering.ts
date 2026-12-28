@@ -45,7 +45,7 @@ function overwritesProtectedFile({ segment }: ProgramCall, paths: ProtectedPaths
 }
 
 /** Programs whose words are only text, except these, which write files. */
-const WRITERS = set("set-content add-content touch mkdir");
+const WRITERS = set("set-content add-content new-item ni touch mkdir");
 
 function wordsOfProgram({ segment, name }: ProgramCall): Word[] {
   return NOT_SEARCHED.has(name) && !WRITERS.has(name) ? [] : segment.words;

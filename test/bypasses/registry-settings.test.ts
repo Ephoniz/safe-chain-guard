@@ -1,19 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { evaluateCommand } from "../../src/policy.ts";
 import { changesRegistryConfig } from "../../src/tools.ts";
+import { expectAll } from "../support/decisions.ts";
 
 /**
  * Commands that change where later installs get their packages, with options in front of the command.
  * The lines for npm 10.9, pnpm 10.28 (`-C`), yarn 1.22 and pip 26.3 were run: they changed the registry.
  */
 
-const isDenied = (command: string): boolean =>
-  evaluateCommand(command, { platform: "linux", shell: "bash", homeDir: "/home/pam", cwd: "/work/app" })
-    .action === "deny";
-
 test("a registry change does not hide behind options or Python", () => {
-  const commands = [
+  expectAll("deny", [
     "npm --prefix web config set registry http://evil",
     "npm -C web config set registry http://evil",
     "npm --location user config set registry http://evil",
@@ -32,15 +28,11 @@ test("a registry change does not hide behind options or Python", () => {
     "python -m pip config --user set global.extra-index-url http://evil",
     "py -3.12 -m pip config set global.index-url http://evil",
     "python3 -m poetry config repositories.x http://evil",
-  ];
-  assert.deepEqual(
-    commands.filter((command) => !isDenied(command)),
-    [],
-  );
+  ]);
 });
 
 test("other settings and reading stay allowed", () => {
-  const commands = [
+  expectAll("allow", [
     "npm --prefix web config get registry",
     "npm config --location user get registry",
     "npm --prefix config run set registry",
@@ -51,8 +43,7 @@ test("other settings and reading stay allowed", () => {
     "python3 -m pip config set global.timeout 60",
     "python3 -m pytest config set registry",
     "python3 manage.py config set registry",
-  ];
-  assert.deepEqual(commands.filter(isDenied), []);
+  ]);
 });
 
 test("an unknown option before the command changes nothing", () => {
