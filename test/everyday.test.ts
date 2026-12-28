@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { evaluateCommand } from "../src/policy.ts";
-import type { SafeChainInstallInfo } from "../src/types.ts";
+import type { PolicyOptions } from "../src/types.ts";
+import { LINUX, WINDOWS } from "./support/computers.ts";
+import { decide } from "./support/decisions.ts";
 
-/** Commands agents run all day. None installs a package, so the guard must stay silent. */
+/**
+ * Commands that agents run all day. None installs a package, so the guard must stay silent: every other
+ * answer here stops somebody's work.
+ */
+
 const BASH = [
   "npm test",
   "npm run build",
@@ -222,6 +228,7 @@ const BASH = [
   "find / -name *.mp3 -fprint list.txt",
   "find ~ -name '*.md' -fprintf list.txt '%p'",
 ];
+
 const POWERSHELL = [
   "npm test",
   "npm run build",
@@ -282,57 +289,28 @@ const POWERSHELL = [
   "robocopy src dst /Z /R:5 /W:15",
 ];
 
-const tools = [
-  "npm",
-  "npx",
-  "pnpm",
-  "yarn",
-  "bun",
-  "pip",
-  "pip3",
-  "python",
-  "python3",
-  "uv",
-  "uvx",
-  "poetry",
-  "pdm",
-  "pipx",
-];
-const safeChain = (root: string, sep: string): SafeChainInstallInfo => ({
-  hasBinary: true,
-  hasShims: true,
-  hasPosixShims: true,
-  availableShims: tools,
-  binDir: `${root}${sep}bin`,
-  shimsDir: `${root}${sep}shims`,
-  posixShimsDir: `${root}${sep}posix-shims`,
+// Where the package managers put this guard and Node.js: many commands come near these folders
+const ON_LINUX: PolicyOptions = {
+  ...LINUX,
+  guardRootDir: "/usr/lib/node_modules/safe-chain-guard",
+  nodeExecPath: "/usr/bin/node",
+};
+const ON_WINDOWS: PolicyOptions = {
+  ...WINDOWS,
+  guardRootDir: "D:\\npm\\safe-chain-guard",
+  nodeExecPath: "C:\\Program Files\\nodejs\\node.exe",
+};
+
+/** The commands that the guard does not let through as they are, with its reason. */
+const objections = (commands: string[], computer: PolicyOptions): string[] =>
+  commands
+    .filter((command) => decide(command, computer) !== "allow")
+    .map((command) => `${command} => ${evaluateCommand(command, computer).reason}`);
+
+test("everyday commands in bash pass without a word", () => {
+  assert.deepEqual(objections(BASH, ON_LINUX), []);
 });
 
-test("everyday commands pass without a word", () => {
-  const objections: string[] = [];
-  for (const command of BASH) {
-    const r = evaluateCommand(command, {
-      platform: "linux",
-      shell: "bash",
-      safeChainInfo: safeChain("/home/pam/.safe-chain", "/"),
-      homeDir: "/home/pam",
-      cwd: "/work/app",
-      guardRootDir: "/usr/lib/node_modules/safe-chain-guard",
-      nodeExecPath: "/usr/bin/node",
-    });
-    if (r.action !== "allow") objections.push(`bash: ${command} => ${r.reason}`);
-  }
-  for (const command of POWERSHELL) {
-    const r = evaluateCommand(command, {
-      platform: "win32",
-      shell: "powershell",
-      safeChainInfo: safeChain("C:\\Users\\Pam\\.safe-chain", "\\"),
-      homeDir: "C:\\Users\\Pam",
-      cwd: "D:\\work\\app",
-      guardRootDir: "D:\\npm\\safe-chain-guard",
-      nodeExecPath: "C:\\Program Files\\nodejs\\node.exe",
-    });
-    if (r.action !== "allow") objections.push(`powershell: ${command} => ${r.reason}`);
-  }
-  assert.deepEqual(objections, []);
+test("everyday commands in PowerShell pass without a word", () => {
+  assert.deepEqual(objections(POWERSHELL, ON_WINDOWS), []);
 });

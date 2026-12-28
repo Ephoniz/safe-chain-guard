@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.5.0
+
+If you use 0.3.0 or 0.4.0, update. No reinstall is needed after updating a global install, but run `safe-chain-guard doctor`: it finds more now.
+
+### Security
+A review of the whole code, by hand and by comparing it with real shells, found more ways around the guard. All of these are closed:
+- Text past an internal limit was not looked at, and some long commands took longer than the hook timeout, after which Codex carries on. Now everything is read within a fixed amount of work, or refused.
+- Comments, heredocs, quotes and substitutions end where bash, PowerShell or cmd end them.
+- `cd`, variables and scripts behind another program (`timeout`, `xargs`, `Invoke-Expression`) are followed to protected files and to installs.
+- Shortened options and more npm, pnpm, yarn and pip settings that change the registry, also behind other options and through `python -m pip`.
+- Inline Python, Node, Perl and PHP code is read by what it does: start a program, or change a file.
+- Tool calls with more than one command, or with a command that is not text.
+- `doctor` said "pass" when hooks were turned off with `disableAllHooks`, when a hook did not cover every tool, when a settings file could not be read, and when only some shims were missing or replaced.
+
+### Fixed
+- Fewer false alarms: `find / -exec grep`, `find / -name npm`, `timeout 300 npm ci`, PowerShell text that mentions `npm install`, reading a protected file with `bash -c`, copying to a network share, and editing files that mention an install.
+- `install` stops with one clear sentence when a settings file is broken or an option is unknown, before it changes anything. A linked settings file stays a link.
+
+### Changed
+- `check` gives the same answer as the hook, also for commands that must run alone.
+- `doctor` can fail on computers where 0.4.0 passed. It says what to do.
+- The library exports less: what the hook, `check`, `doctor` and `install` need.
+
+### For contributors
+- The code is split into small files with one job each, checked by a linter that limits how complex a function may be. [CONTRIBUTING.md](CONTRIBUTING.md) has a map.
+- `npm run compare` shows every answer that changed between two versions.
+
 ## 0.4.0
 
 ### Changed

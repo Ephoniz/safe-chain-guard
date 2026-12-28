@@ -31,7 +31,7 @@ A hook call goes through these files from top to bottom:
 | Finds out what the command would do | `parser.ts`, `parser/` |
 | Splits the text into words like each shell does | `lexer.ts`, `lexer/` (bash, PowerShell, cmd) |
 | Knows the package managers | `tools/` (start at `managers.ts` to add one) |
-| Knows the protected files | `protected/` (start at `locations.ts` to add one) |
+| Knows the protected files | `protected/` (start at `names.ts` to add one) |
 | Installs and checks the hooks | `installer.ts`, `doctor.ts` and their folders |
 
 Each `name.ts` in `src/` is the entrance to the folder `name/` and explains what is inside. When something
@@ -43,10 +43,22 @@ A mistake here either lets malware in or stops somebody's work, so passing tests
 
 | Command | Question it answers |
 | :--- | :--- |
-| `npm test` | Does it still do what we decided? `test/everyday.test.ts` lists commands that must never be stopped, `test/audit.test.ts` known ways around the guard |
+| `npm test` | Does it still do what we decided? `test/everyday.test.ts` lists commands that must never be stopped, `test/bypasses/` the known ways around the guard |
 | `npm run fuzz` | Does it read commands like real shells do? Runs random commands in bash, dash and PowerShell with a fake npm |
 | `npm run mutate -- --quick --sample 200` | Would the tests notice a bug? Puts one small bug at a time in the code |
 | `npm run compare -- main` | Did a clean-up change any answer? Asks both versions the same questions and shows the differences |
+
+The folders in `test/` have the names of those in `src/`. To find a test, or the place for a new one:
+
+| What it is about | Where |
+| :--- | :--- |
+| One part of the code | The file with the name of that part: `test/parser/shells.test.ts` for `src/parser/shells.ts` |
+| A normal command that must not be stopped | `test/everyday.test.ts` |
+| A command that gets around the guard | `test/bypasses/`, in the file with that kind of trick |
+| Anything that starts a program, or needs more than about 0.2 seconds | A file called `*.slow.test.ts` in the same folder |
+
+`test/support/` has what the tests share: two computers with Safe Chain (`computers.ts`), and short ways to ask
+the guard (`decisions.ts`, `agents.ts`), the parser (`parser.ts`) and `doctor` (`doctor.ts`).
 
 - **Fixing a bug or a bypass:** write the test first and see it fail.
 - **Changing a decision:** add the case to `test/everyday.test.ts` too if normal work could trip over it.
@@ -59,4 +71,5 @@ A mistake here either lets malware in or stops somebody's work, so passing tests
 ## Style
 
 Biome formats the code and limits how complex a function may be (`npm run format`). `test/structure.test.ts`
-limits the length of files and lines. Comments explain why, not what. No runtime dependencies.
+limits the length of files and lines, and refuses codes of old reports in comments and test titles. Comments
+explain why, not what. No runtime dependencies.

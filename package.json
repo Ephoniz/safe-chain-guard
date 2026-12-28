@@ -1,6 +1,6 @@
 {
   "name": "safe-chain-guard",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Deterministic PreToolUse harness guardrail that helps keep Claude Code, OpenAI Codex CLI, and Antigravity routed through Aikido Safe Chain.",
   "author": "Maruan Aguerdouh",
   "repository": {
@@ -37,7 +37,7 @@
     "format": "biome check --write",
     "lint": "biome check --error-on-warnings",
     "typecheck": "tsc",
-    "test": "node --test test/*.test.ts",
+    "test": "node --test \"test/**/*.test.ts\"",
     "check": "npm run lint && npm run typecheck && npm run build && npm test",
     "doctor": "node dist/cli.js doctor",
     "fuzz": "npm run -s build && node scripts/fuzz-parser.mjs",

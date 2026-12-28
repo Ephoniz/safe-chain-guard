@@ -6,7 +6,7 @@
 //
 // Usage: npm run mutate -- [--file src/policy.ts] [--sample 200] [--seed 1] [--jobs 4] [--quick] [--count] [--min 85]
 //   --file   one file or folder instead of all of src/
-//   --quick  skip the tests that start other programs: faster, with a few more survivors
+//   --quick  skip the *.slow.test.ts files: faster, with a few more survivors
 //   --count  only say how many bugs are possible in each file
 //   --min    fail when less than this percentage is caught
 // A survivor is not always a missing test: some changes make no difference to the result.
@@ -137,15 +137,20 @@ if (sample > 0 && sample < total) {
 }
 
 const tests = fs
-  .readdirSync(path.join(root, "test"))
-  .filter((f) => f.endsWith(".test.ts") && f !== "structure.test.ts") // style, not behaviour
-  .map((f) => `test/${f}`);
+  .readdirSync(path.join(root, "test"), { recursive: true })
+  .map((f) => path.posix.join("test", String(f).replaceAll("\\", "/")))
+  .filter((f) => f.endsWith(".test.ts") && f !== "test/structure.test.ts") // style, not behaviour
+  .sort();
+// The quick tests catch most bugs. Only what they miss needs the slow ones, which start other programs
+// or read very long commands.
+const slowTests = tests.filter((f) => f.endsWith(".slow.test.ts"));
+const quickTests = tests.filter((f) => !slowTests.includes(f));
 const running = new Set();
 
 /** True when every test passes. Stops at the first failure. An endless loop counts as caught. */
 function run(folder, args, seconds) {
   return new Promise((resolve) => {
-    const command = ["--max-old-space-size=1024", "--test", "--test-reporter=tap", ...args, ...tests];
+    const command = ["--max-old-space-size=1024", "--test", "--test-reporter=tap", ...args];
     const child = spawn(process.execPath, command, { cwd: folder, stdio: ["ignore", "pipe", "ignore"] });
     running.add(child);
     const timer = setTimeout(() => child.kill("SIGKILL"), seconds * 1000);
@@ -163,13 +168,24 @@ function run(folder, args, seconds) {
   });
 }
 
-// The quick tests catch most bugs. Only what they miss needs the slow ones, which start other programs.
-const SLOW_TESTS = "--test-skip-pattern=/CLI|hostile input|safe mode is installed|payloads/";
 const nodeMajor = Number(process.versions.node.split(".")[0]);
 const ONE_PROCESS = nodeMajor >= 23 ? "--test-isolation=none" : "--experimental-test-isolation=none";
+const limits = { quick: 300, slow: 600 }; // seconds, until we know how long the tests need here
 async function testsPass(folder) {
-  if (!(await run(folder, [ONE_PROCESS, SLOW_TESTS], 15))) return false;
-  return has("quick") || run(folder, [], 90);
+  if (!(await run(folder, [ONE_PROCESS, ...quickTests], limits.quick))) return false;
+  return has("quick") || run(folder, slowTests, limits.slow);
+}
+
+/** Without a bug the tests must pass. The time they need here decides when a bug counts as an endless loop. */
+async function measureLimits(folder) {
+  const seconds = async (args, limit) => {
+    const start = performance.now();
+    if (await run(folder, args, limit)) return (performance.now() - start) / 1000;
+    throw new Error("The tests fail without any mutation. Fix that first.");
+  };
+  const enough = (needed) => Math.max(15, 4 * needed); // the other jobs also need the processor
+  limits.quick = enough(await seconds([ONE_PROCESS, ...quickTests], limits.quick));
+  if (!has("quick")) limits.slow = enough(await seconds(slowTests, limits.slow));
 }
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "scg-mutate-"));
@@ -183,14 +199,16 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
   });
 }
 
-async function worker(id) {
+/** A copy of the project for one job. */
+function prepareFolder(id) {
   const folder = path.join(work, String(id));
   for (const item of ["src", "test", "scripts", "package.json", "hooks.json", "plugin.json", "README.md"]) {
     fs.cpSync(path.join(root, item), path.join(folder, item), { recursive: true });
   }
-  if (id === 0 && !(await testsPass(folder))) {
-    throw new Error("The tests fail without any mutation. Fix that first.");
-  }
+  return folder;
+}
+
+async function worker(folder) {
   while (mutants.length > 0) {
     const mutant = mutants.pop();
     const target = path.join(folder, mutant.file);
@@ -204,7 +222,9 @@ async function worker(id) {
 }
 
 try {
-  await Promise.all(Array.from({ length: jobs }, (_, id) => worker(id)));
+  const folders = Array.from({ length: jobs }, (_, id) => prepareFolder(id));
+  await measureLimits(folders[0]);
+  await Promise.all(folders.map(worker));
 } finally {
   fs.rmSync(work, { recursive: true, force: true });
 }

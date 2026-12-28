@@ -1,6 +1,6 @@
 # safe-chain-guard
 
-A zero-dependency TypeScript `PreToolUse` harness guardrail that helps keep **Claude Code**, **OpenAI Codex CLI**, and **Antigravity** routed through [Aikido Safe Chain](https://github.com/AikidoSec/safe-chain) during AI-assisted coding sessions.
+Makes **Claude Code**, **OpenAI Codex** and **Antigravity** install packages through [Aikido Safe Chain](https://github.com/AikidoSec/safe-chain), which blocks known malware, and stops the common ways around it. It is a `PreToolUse` hook written in TypeScript, with no runtime dependencies.
 
 ## Demo
 
@@ -11,6 +11,31 @@ Two-layer protection in action:
 <p align="center">
  <img width="600" height="788" alt="demo-safe-chain-guard-light" src="https://github.com/user-attachments/assets/b6f171a2-f8a6-4b59-8fd2-dfbd38efd1d4" />
 </p>
+
+## Quickstart
+
+You need Node.js 20 or later and [Aikido Safe Chain](https://github.com/AikidoSec/safe-chain) with its shims (`safe-chain setup-ci`).
+
+```bash
+npm install -g safe-chain-guard
+
+safe-chain-guard doctor                      # what is covered today?
+safe-chain-guard install --claude --dry-run  # preview the change
+safe-chain-guard install --claude            # or --codex, --antigravity, --all
+safe-chain-guard check "npm install lodash"  # what would the guard do with this command?
+```
+
+<p align="left">
+  <img src="https://github.com/user-attachments/assets/bd0b1caa-3494-453c-8407-157f712ed474" alt="safe-chain-guard doctor all checks passing" width="860" />
+</p>
+
+Installing the package does nothing until you run `safe-chain-guard install`. To remove it, run `safe-chain-guard uninstall --all` **before** `npm uninstall -g`: Claude Code hooks are installed with `onFailure: "block"` (needs Claude Code 2.1.295+), so a missing guard blocks shell commands instead of letting them through.
+
+> Safe Chain hides versions published less than 48 hours ago, including new releases of this package.
+
+**Codex skips the hooks until you approve them**, and again after every change: approve both with `/hooks` in the CLI or in Settings > Hooks in the app, then start a new session.
+
+For teams, deploy the hooks with managed (organisation) policies where the agent supports them, so that the agent cannot change them.
 
 ## Threat Model (Read First)
 
@@ -86,31 +111,6 @@ Denied commands are denied in every mode.
 **Safe mode.** Install with `--mode safe` to always be asked before anything Safe Chain cannot check in full: `npx`, `uv run`, git and URL packages, virtualenvs, unusual options. This holds in auto mode too. Plain registry installs still follow the agent. Codex hooks cannot ask, so those commands are denied there. In a terminal, `install` asks which mode you want.
 
 Use `--mode strict` to never rewrite commands and only permit installs when `PATH` already puts `~/.safe-chain/shims` first and includes `~/.safe-chain/bin`.
-
-## Quickstart
-
-### Live Health Check (`doctor`)
-
-<p align="left">
-  <img src="https://github.com/user-attachments/assets/bd0b1caa-3494-453c-8407-157f712ed474" alt="safe-chain-guard doctor all checks passing" width="860" />
-</p>
-
-Requirements: Node.js `>= 20` (zero runtime dependencies; compiled to `dist/` via `typescript` devDependency) and [Aikido Safe Chain](https://github.com/AikidoSec/safe-chain) (`safe-chain setup-ci`).
-
-
-```bash
-npm install -g safe-chain-guard
-
-safe-chain-guard doctor                      # what is covered today?
-safe-chain-guard install --claude --dry-run  # preview the change
-safe-chain-guard install --claude            # or --codex, --antigravity, --all
-```
-
-Installing the package does nothing until you run `safe-chain-guard install`. To remove it, run `safe-chain-guard uninstall --all` **before** `npm uninstall -g`: Claude Code hooks are installed with `onFailure: "block"` (needs Claude Code 2.1.295+), so a missing guard blocks shell commands instead of letting them through.
-
-> Safe Chain hides versions published less than 48 hours ago, including new releases of this package.
-
-*(**Codex skips the hooks until you approve them**, and again after every change: approve both with `/hooks` in the CLI or in Settings > Hooks in the app, then start a new session. For enterprise/team enforcement, deploy via managed/org-required hook policies where available so hooks are fail-closed and read-only to the agent.)*
 
 ## Known Limitations
 
