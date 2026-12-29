@@ -1,8 +1,23 @@
-import fs from "node:fs";
 import os from "node:os";
-import path from "node:path";
 import { analyzeCommand } from "./parser.ts";
-import { classifyPath, normalizeForComparison, PROTECTED_LABEL } from "./protected.ts";
+import {
+  COMPOUND_REASON,
+  explicitBypass,
+  forbiddenCommand,
+  missingGitBashShim,
+  missingSafeChain,
+  missingShim,
+  unprotectedPath,
+} from "./policy/denials.ts";
+import { detectSafeChainInstall, isGitBash, safeChainRootOf, shimsFor } from "./policy/install.ts";
+import {
+  buildPrefixAfterActivation,
+  buildSafeChainPrefix,
+  stripExactSafeChainPrefix,
+} from "./policy/path-prefix.ts";
+import { isCurrentPathProtected } from "./policy/strict-path.ts";
+import { activatesVirtualenv, leadingActivation } from "./policy/virtualenv.ts";
+import { classifyPath, PROTECTED_LABEL, withThisComputer } from "./protected.ts";
 import type {
   CommandAnalysis,
   EnforcementMode,
@@ -12,542 +27,159 @@ import type {
   ShellFlavor,
 } from "./types.ts";
 
-export { normalizeTargetFilePath } from "./protected.ts";
+/**
+ * Decides what happens to a command or a file edit: allow it, deny it, or rewrite it so that Safe
+ * Chain's shims come first on PATH.
+ *
+ * - `policy/install.ts`: finds Safe Chain on disk.
+ * - `policy/denials.ts`: the reasons to stop a command, and their messages.
+ * - `policy/path-prefix.ts`: the text put before an install.
+ * - `policy/agent-answer.ts`: what the decision means for each agent and mode.
+ * - `policy/virtualenv.ts`, `policy/git-bash-shims.ts`, `policy/strict-path.ts`: special cases.
+ */
+export { type AgentAnswer, answerAgent } from "./policy/agent-answer.ts";
+export { COMPOUND_REASON } from "./policy/denials.ts";
+export { ensurePosixShims } from "./policy/git-bash-shims.ts";
+export { detectSafeChainInstall } from "./policy/install.ts";
+export {
+  buildSafeChainPrefix,
+  stripExactSafeChainPrefix,
+  toPosixPath,
+} from "./policy/path-prefix.ts";
+export { isCurrentPathProtected } from "./policy/strict-path.ts";
 
-/** Detect local Aikido Safe Chain installation (`~/.safe-chain/bin` + `shims` + `posix-shims`). */
-export function detectSafeChainInstall(
-  homeDir: string = os.homedir(),
-  platform: NodeJS.Platform = process.platform,
-): SafeChainInstallInfo {
-  const rootDir = path.join(homeDir, ".safe-chain");
-  const binDir = path.join(rootDir, "bin");
-  const shimsDir = path.join(rootDir, "shims");
-  const posixShimsDir = path.join(rootDir, "posix-shims");
+/** Everything that the answer depends on, apart from the command. */
+interface Setup {
+  mode: EnforcementMode;
+  platform: NodeJS.Platform;
+  shell: ShellFlavor;
+  info: SafeChainInstallInfo;
+  options: PolicyOptions;
+  /** The start of the line that activates a virtualenv, already taken off the command. */
+  activation: string;
+}
 
-  const binCandidates =
-    platform === "win32"
-      ? ["safe-chain.exe", "safe-chain.cmd", "safe-chain"]
-      : ["safe-chain"];
-
-  let binaryPath: string | undefined;
-  for (const candidate of binCandidates) {
-    const full = path.join(binDir, candidate);
-    if (fs.existsSync(full)) {
-      binaryPath = full;
-      break;
-    }
-  }
-
-  let availableShims: string[] = [];
-  if (fs.existsSync(shimsDir)) {
-    try {
-      const entries = fs.readdirSync(shimsDir);
-      const set = new Set<string>();
-      for (const entry of entries) {
-        const clean = entry.toLowerCase().replace(/\.(cmd|ps1|exe|bat|sh)$/i, "");
-        if (clean) set.add(clean);
-      }
-      availableShims = [...set].sort();
-    } catch {
-      availableShims = [];
-    }
-  }
-
-  let posixShims: string[] = [];
-  if (fs.existsSync(posixShimsDir)) {
-    try {
-      posixShims = fs.readdirSync(posixShimsDir).map((f) => f.toLowerCase());
-    } catch {
-      posixShims = [];
-    }
-  }
-
+function readSetup(options: PolicyOptions): Setup {
+  const platform = options.platform ?? process.platform;
   return {
-    hasBinary: Boolean(binaryPath),
-    hasShims: availableShims.length > 0,
-    binDir,
-    shimsDir,
-    posixShimsDir,
-    hasPosixShims: posixShims.length > 0,
-    posixShims,
-    binaryPath,
-    availableShims,
+    mode: options.mode ?? "hybrid",
+    platform,
+    shell: options.shell ?? (platform === "win32" ? "powershell" : "bash"),
+    info: options.safeChainInfo ?? detectSafeChainInstall(options.homeDir ?? os.homedir(), platform),
+    options,
+    activation: "",
   };
 }
 
-/**
- * B2 Fix: Generate extensionless POSIX shims in `~/.safe-chain/posix-shims/` on Windows
- * so Git Bash / MSYS2 (used by Claude Code on Windows) resolves bare `npm`, `pip`, etc.
- * through `safe-chain.exe` without putting `.cmd` shims on PATH (which Git Bash ignores
- * and which would cause Win32 double-wrapping). Also covers child `sh -c` subshells.
- */
-export function ensurePosixShims(info: SafeChainInstallInfo): boolean {
-  if (!info.hasBinary || !info.hasShims) {
-    return false;
-  }
-  try {
-    fs.mkdirSync(info.posixShimsDir, { recursive: true });
-    for (const tool of info.availableShims) {
-      if (!/^[a-z0-9._-]+$/i.test(tool)) continue;
-      const shimPath = path.join(info.posixShimsDir, tool);
-      const script = [
-        "#!/usr/bin/env sh",
-        "# Generated by safe-chain-guard for POSIX shells on Windows (Git Bash / MSYS2)",
-        'SHIM_DIR="$(cd "$(dirname "$0")" && pwd)"',
-        `CLEAN_PATH="$(printf '%s' "$PATH" | tr ':' '\\n' | grep -Fxv "$SHIM_DIR" | paste -sd ':' -)"`,
-        'PATH="$CLEAN_PATH"',
-        "export PATH",
-        "unset PKG_EXECPATH",
-        `exec safe-chain ${tool} "$@"`,
-        "",
-      ].join("\n");
-      if (!fs.existsSync(shimPath) || fs.readFileSync(shimPath, "utf8") !== script) {
-        fs.writeFileSync(shimPath, script, { encoding: "utf8", mode: 0o755 });
-      }
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Convert Windows drive path (`C:\Users\foo`) to Git Bash / MSYS2 POSIX path (`/c/Users/foo`). */
-export function toPosixPath(p: string): string {
-  const driveMatch = /^([A-Za-z]):[\\/](.*)$/.exec(p);
-  if (driveMatch) {
-    const drive = driveMatch[1]!.toLowerCase();
-    const rest = driveMatch[2]!.replace(/\\/g, "/");
-    return `/${drive}/${rest}`;
-  }
-  return p.replace(/\\/g, "/");
-}
-
-function escapePowerShellDoubleQuoted(value: string): string {
-  return value.replace(/[`"$]/g, (ch) => "`" + ch);
-}
-
-function escapeBashSingleQuoted(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
-function safeChainRootOf(info: SafeChainInstallInfo, platform: NodeJS.Platform): string | undefined {
-  const P = platform === "win32" ? path.win32 : path.posix;
-  return P.isAbsolute(info.binDir) ? P.dirname(info.binDir) : undefined;
-}
-
-function isAbsoluteEntry(entry: string, platform: NodeJS.Platform): boolean {
-  return platform === "win32" ? path.win32.isAbsolute(entry) : entry.startsWith("/");
-}
-
-/** Shims in the folder that the rewrite will really use. */
-function shimNames(info: SafeChainInstallInfo, posixOnWindows: boolean): string[] {
-  return posixOnWindows ? (info.posixShims ?? info.availableShims) : info.availableShims;
+export function evaluateCommand(command: string, options: PolicyOptions = {}): PolicyDecision {
+  const setup = readSetup(options);
+  const { activation, rest, isWrapped } = takeApart(command, setup);
+  const analysis = analyze(rest, setup);
+  // A `cd` before the activation counts for the rest: `cd ~ && . venv/bin/activate && rm .npmrc`
+  const whole = activation ? analyze(activation + rest, setup) : analysis;
+  const forbidden = forbiddenCommand(whole);
+  if (forbidden) return { action: "deny", reason: forbidden, analysis: whole };
+  if (analysis.invocations.length === 0) return { action: "allow", analysis };
+  return evaluateInstall(rest, isWrapped, analysis, { ...setup, activation });
 }
 
 /**
- * Pure-JS PATH check for strict mode (M1 + M2):
- * Verifies that `info.binDir` is present on PATH AND for every tool actually invoked,
- * the active shims directory appears before any other directory containing that executable.
+ * Takes off the activation of a virtualenv, because the shims go on PATH after it. A command that we
+ * rewrote before comes back with our prefix still on it: that goes too.
  */
-export function isCurrentPathProtected(
-  info: SafeChainInstallInfo,
-  tools: string[] = ["npm"],
-  envPath: string = process.env.PATH ?? "",
-  platform: NodeJS.Platform = process.platform,
-  shell: ShellFlavor = platform === "win32" ? "powershell" : "bash",
-): boolean {
-  if (!info.hasBinary || !envPath) {
-    return false;
-  }
-
-  const usePosixShims = platform === "win32" && shell === "bash";
-  const effectiveShimsDir = usePosixShims ? info.posixShimsDir : info.shimsDir;
-  if (usePosixShims ? !info.hasPosixShims : !info.hasShims) {
-    return false;
-  }
-
-  const sep = platform === "win32" ? ";" : ":";
-  const entries = envPath
-    .split(sep)
-    .map((e) => e.trim());
-
-  const normShims = normalizeForComparison(effectiveShimsDir, platform);
-  const normBin = normalizeForComparison(info.binDir, platform);
-
-  let shimsIdx = -1;
-  let binIdx = -1;
-  for (let i = 0; i < entries.length; i++) {
-    // An empty or relative entry means the current folder, which the repository controls
-    if (shimsIdx === -1 && !isAbsoluteEntry(entries[i]!, platform)) return false;
-    if (!entries[i]) continue;
-    const norm = normalizeForComparison(entries[i]!, platform);
-    if (shimsIdx === -1 && norm === normShims) shimsIdx = i;
-    if (binIdx === -1 && norm === normBin) binIdx = i;
-  }
-
-  if (shimsIdx === -1 || binIdx === -1) {
-    return false;
-  }
-
-  const exts = platform === "win32" && !usePosixShims ? [".cmd", ".ps1", ".exe", ".bat", ""] : ["", ".exe"];
-  for (const tool of tools) {
-    if (!shimNames(info, usePosixShims).includes(tool.toLowerCase())) {
-      return false;
-    }
-    for (let i = 0; i < shimsIdx; i++) {
-      const dir = entries[i]!;
-      for (const ext of exts) {
-        if (fs.existsSync(path.join(dir, `${tool}${ext}`))) {
-          return false;
-        }
-      }
-    }
-  }
-
-  return true;
-}
-
-/**
- * Build the exact prefix prepended by hybrid mode.
- * - PowerShell on Windows: clears `Function:\<binary>`, prepends `shims;bin;`.
- * - Git Bash on Windows (`platform === "win32" && shell === "bash"`, B2):
- *   prepends `posix-shims:bin` (NEVER `.cmd` shims!).
- * - Native POSIX (Linux/macOS): clears `unset -f <binary>`, prepends `shims:bin`.
- */
-export function buildSafeChainPrefix(
-  info: SafeChainInstallInfo,
-  shell: ShellFlavor,
-  tools: string[] = [],
-  platform: NodeJS.Platform = process.platform,
-): string {
-  const uniqueTools = [...new Set(tools.filter((t) => /^[a-z0-9._-]+$/i.test(t)))];
-
-  if (shell === "powershell") {
-    const sep = platform === "win32" ? ";" : ":";
-    const prefix = escapePowerShellDoubleQuoted(`${info.shimsDir}${sep}${info.binDir}${sep}`);
-    const clearFns =
-      uniqueTools.length > 0
-        ? `Remove-Item ${uniqueTools.map((t) => `Function:\\${t}`).join(",")} -ErrorAction SilentlyContinue; `
-        : "";
-    return `${clearFns}$env:PATH = "${prefix}" + $env:PATH; `;
-  }
-
-  const activeShimsDir = platform === "win32" ? info.posixShimsDir : info.shimsDir;
-  const shimsPosix = toPosixPath(activeShimsDir);
-  const binPosix = toPosixPath(info.binDir);
-  const pathPrefix = escapeBashSingleQuoted(`${shimsPosix}:${binPosix}`);
-  const clearFns =
-    uniqueTools.length > 0
-      ? `unset -f ${uniqueTools.join(" ")} 2>/dev/null || true; `
-      : "";
-  return `${clearFns}export PATH=${pathPrefix}:"$PATH" && `;
-}
-
-export function prependSafeChainPath(
+function takeApart(
   command: string,
-  info: SafeChainInstallInfo,
-  shell: ShellFlavor,
-  tools: string[] = [],
-  platform: NodeJS.Platform = process.platform,
-): string {
-  return `${buildSafeChainPrefix(info, shell, tools, platform)}${command}`;
+  { info, shell, platform }: Setup,
+): { activation: string; rest: string; isWrapped: boolean } {
+  let activation = "";
+  let rest = command;
+  for (;;) {
+    const unwrapped = stripExactSafeChainPrefix(rest, info, shell, platform);
+    const isWrapped = unwrapped !== null;
+    rest = unwrapped ?? rest;
+    const next = leadingActivation(rest, shell);
+    if (!next) return { activation, rest, isWrapped };
+    activation += next;
+    rest = rest.slice(next.length);
+  }
 }
 
-/**
- * C2 Fix: Only recognize a command as already wrapped if it starts BYTE-FOR-BYTE
- * with the exact prefix generated for THIS machine's active shimsDir + binDir.
- */
-export function stripExactSafeChainPrefix(
+/** For a command that installs: stop it, let it run as it is, or put the shims first on PATH. */
+function evaluateInstall(
   command: string,
-  info: SafeChainInstallInfo,
-  shell: ShellFlavor,
-  platform: NodeJS.Platform = process.platform,
-): string | null {
-  if (shell === "powershell") {
-    const sep = platform === "win32" ? ";" : ":";
-    const escapedPath = escapePowerShellDoubleQuoted(`${info.shimsDir}${sep}${info.binDir}${sep}`);
-    const pathStmt = `$env:PATH = "${escapedPath}" + $env:PATH; `;
-    if (command.startsWith(pathStmt)) {
-      return command.slice(pathStmt.length);
-    }
-    const fnMatch =
-      /^Remove-Item (?:Function:\\[a-z0-9._-]+(?:,Function:\\[a-z0-9._-]+)*) -ErrorAction SilentlyContinue; /.exec(
-        command,
-      );
-    if (fnMatch) {
-      const rest = command.slice(fnMatch[0].length);
-      if (rest.startsWith(pathStmt)) {
-        return rest.slice(pathStmt.length);
-      }
-    }
-    return null;
-  }
-
-  const activeShimsDir = platform === "win32" ? info.posixShimsDir : info.shimsDir;
-  const shimsPosix = toPosixPath(activeShimsDir);
-  const binPosix = toPosixPath(info.binDir);
-  const pathPrefix = escapeBashSingleQuoted(`${shimsPosix}:${binPosix}`);
-  const pathStmt = `export PATH=${pathPrefix}:"$PATH" && `;
-  if (command.startsWith(pathStmt)) {
-    return command.slice(pathStmt.length);
-  }
-  const fnMatch =
-    /^(?:unset -f [a-z0-9._-]+(?: [a-z0-9._-]+)* 2>\/dev\/null \|\| true; |\{ unset -f [a-z0-9._-]+(?: [a-z0-9._-]+)* 2>\/dev\/null \|\| true; \} && )/.exec(
-      command,
-    );
-  if (fnMatch) {
-    const rest = command.slice(fnMatch[0].length);
-    if (rest.startsWith(pathStmt)) {
-      return rest.slice(pathStmt.length);
-    }
-  }
-  return null;
-}
-
-/**
- * H1 + C3 Self-Protection: Evaluate file-write/edit tool calls to prevent an agent
- * from modifying Safe Chain (shims, bin, CA certs), global or project harness hook
- * configs, registry config files, or safe-chain-guard itself.
- */
-export function evaluateFileWrite(
-  filePaths: string[],
-  options: PolicyOptions = {},
+  isWrapped: boolean,
+  analysis: CommandAnalysis,
+  setup: Setup,
 ): PolicyDecision {
-  const ctx = {
-    platform: options.platform ?? process.platform,
-    homeDir: options.homeDir ?? os.homedir(),
-    cwd: options.cwd,
-    guardRootDir: options.guardRootDir,
-    nodeExecPath: options.nodeExecPath,
-    safeChainRoot: options.safeChainInfo && safeChainRootOf(options.safeChainInfo, options.platform ?? process.platform),
+  const { mode, platform, shell, info } = setup;
+  const deny = (reason: string): PolicyDecision => ({ action: "deny", reason, analysis });
+
+  const notCovered =
+    explicitBypass(analysis) ??
+    missingSafeChain(analysis, info) ??
+    missingShim(analysis, info) ??
+    (isGitBash(platform, shell) ? missingGitBashShim(analysis, info) : null);
+  if (notCovered) return deny(notCovered);
+
+  const programs = [...new Set(analysis.invocations.map(({ program }) => program))];
+  const installs = analysis.invocations.map(({ tool, subcommand }) => `${tool} ${subcommand}`);
+  const summary = [...new Set(installs)].join(", ");
+  const shimsComeFirst = (isWrapped || isPathReady(programs, setup)) && !activatesVirtualenv(analysis);
+  if (mode === "strict" && !shimsComeFirst) {
+    return deny(unprotectedPath(summary, shimsFor(info, platform, shell).folder, info));
+  }
+  // Any other command in the line could move the shims (`hash -p`, `printf -v PATH`, a sourced file)
+  if (!analysis.installsAlone) return deny(COMPOUND_REASON);
+  return shimsComeFirst
+    ? { action: "allow", analysis }
+    : rewriteInstall(command, programs, summary, analysis, setup);
+}
+
+function rewriteInstall(
+  command: string,
+  programs: string[],
+  summary: string,
+  analysis: CommandAnalysis,
+  { info, shell, platform, activation }: Setup,
+): PolicyDecision {
+  const notes = analysis.warnings.map((warning) => ` Note: ${warning}`).join("");
+  const buildPrefix = activation ? buildPrefixAfterActivation : buildSafeChainPrefix;
+  return {
+    action: "rewrite",
+    reason: `[safe-chain-guard] Prepended Aikido Safe Chain shims & bin to PATH for: ${summary}.${notes}`,
+    rewrittenCommand: activation + buildPrefix(info, shell, programs, platform) + command,
+    // The activation is a script in the workspace, and Safe Chain does not check it
+    analysis: activation ? { ...analysis, isPlainInstall: false } : analysis,
   };
-  for (const rawPath of filePaths) {
-    const hit = rawPath ? classifyPath(rawPath, ctx) : null;
+}
+
+function analyze(command: string, { info, platform, shell, options }: Setup): CommandAnalysis {
+  const safeChainRoot = safeChainRootOf(info, platform);
+  return analyzeCommand(command, shell, { ...options, ...info, platform, safeChainRoot });
+}
+
+/** Whether PATH has the shims first without our help. Only strict mode looks at it. */
+function isPathReady(programs: string[], setup: Setup): boolean {
+  const { mode, info, platform, shell, options, activation } = setup;
+  if (activation) return false; // the virtualenv is in front of them now
+  if (typeof options.pathAlreadyProtected === "boolean") return options.pathAlreadyProtected;
+  if (mode !== "strict") return false;
+  return isCurrentPathProtected(info, programs, options.envPath ?? process.env.PATH ?? "", platform, shell);
+}
+
+/** Edit tools may not change Safe Chain, the hooks of an agent, registry settings or this guard. */
+export function evaluateFileWrite(filePaths: string[], options: PolicyOptions = {}): PolicyDecision {
+  const { safeChainInfo, platform = process.platform } = options;
+  const safeChainRoot = safeChainInfo && safeChainRootOf(safeChainInfo, platform);
+  const context = withThisComputer({ ...options, safeChainRoot });
+  for (const filePath of filePaths) {
+    const hit = classifyPath(filePath, context);
     if (hit?.relation === "inside") {
       return {
         action: "deny",
-        reason: `[safe-chain-guard] Blocked write to ${PROTECTED_LABEL[hit.kind]}: '${rawPath}'.`,
+        reason: `[safe-chain-guard] Blocked write to ${PROTECTED_LABEL[hit.kind]}: '${filePath}'.`,
       };
     }
   }
   return { action: "allow" };
-}
-
-/**
- * Leading virtualenv activation, optionally after one `cd`:
- *   `source .venv/bin/activate && ...`, `cd api && . venv/bin/activate && ...`,
- *   `.venv\Scripts\Activate.ps1; ...`
- * Paths are limited to plain characters so nothing can be smuggled into the part we do not wrap.
- */
-const PLAIN_PATH = String.raw`(?:[A-Za-z]:)?[\w.~\\/-]+`;
-const BASH_VENV_HEAD = new RegExp(
-  String.raw`^\s*(?:cd\s+${PLAIN_PATH}\s*&&\s*)?(?:source|\.)\s+${PLAIN_PATH}/(?:bin|Scripts)/activate\s*(?:&&|;)\s*`,
-);
-const POWERSHELL_VENV_HEAD = new RegExp(
-  String.raw`^\s*(?:(?:cd|Set-Location)\s+${PLAIN_PATH}\s*;\s*)?(?:[.&]\s+)?${PLAIN_PATH}[\\/](?:bin|Scripts)[\\/]Activate\.ps1\s*;\s*`,
-  "i",
-);
-
-export const COMPOUND_REASON =
-  "[safe-chain-guard] Blocked compound command mixing a package install with non-package-manager commands. " +
-  "Run the package installation as its own command so safe-chain-guard can wrap it without altering permissions on other commands.";
-
-/** Activation puts the virtualenv ahead of every earlier PATH entry, shims included. */
-function activatesVirtualenv(analysis: CommandAnalysis): boolean {
-  return analysis.segments.some((seg) =>
-    [seg.executable, ...seg.args].some((t) => /(?:^|[\\/])activate(?:\.(?:ps1|bat|fish|csh))?$/i.test(t)),
-  );
-}
-
-/**
- * Evaluate a shell command against the Safe Chain Guard policy.
- */
-export function evaluateCommand(
-  command: string,
-  options: PolicyOptions = {},
-): PolicyDecision {
-  const mode: EnforcementMode = options.mode ?? "hybrid";
-  const platform: NodeJS.Platform = options.platform ?? process.platform;
-  const shell: ShellFlavor = options.shell ?? (platform === "win32" ? "powershell" : "bash");
-  const info = options.safeChainInfo ?? detectSafeChainInstall(options.homeDir ?? os.homedir(), platform);
-
-  const remainderAfterExactPrefix = stripExactSafeChainPrefix(command, info, shell, platform);
-  const alreadyHasExactPrefix = remainderAfterExactPrefix !== null;
-  const effectiveCommand = remainderAfterExactPrefix ?? command;
-
-  // The shims must be prepended after the activation, or the virtualenv's own pip wins.
-  const venvHead = (shell === "powershell" ? POWERSHELL_VENV_HEAD : BASH_VENV_HEAD).exec(effectiveCommand)?.[0];
-  if (venvHead) {
-    const rest = evaluateCommand(effectiveCommand.slice(venvHead.length), {
-      ...options,
-      pathAlreadyProtected: false,
-    });
-    if (rest.action !== "rewrite") {
-      return rest;
-    }
-    return {
-      ...rest,
-      // Group the `|| true` so a failed activation still stops the install.
-      rewrittenCommand:
-        venvHead + rest.rewrittenCommand!.replace(/^(unset -f [^|]* \|\| true); /, "{ $1; } && "),
-      // Activation runs a script from the workspace: fine behind a prompt, never auto-allowed.
-      analysis: rest.analysis && { ...rest.analysis, isPurePackageCommand: false, isSimpleInstall: false },
-    };
-  }
-
-  const analysis = analyzeCommand(effectiveCommand, shell, {
-    platform,
-    homeDir: options.homeDir,
-    cwd: options.cwd,
-    guardRootDir: options.guardRootDir,
-    nodeExecPath: options.nodeExecPath,
-    safeChainRoot: safeChainRootOf(info, platform),
-    shimsDir: info.shimsDir,
-    posixShimsDir: info.posixShimsDir,
-    binDir: info.binDir,
-  });
-
-  if (analysis.tamperingReasons.length > 0) {
-    return {
-      action: "deny",
-      reason: `[safe-chain-guard] Blocked: ${analysis.tamperingReasons[0]}`,
-      analysis,
-    };
-  }
-
-  if (analysis.evasionReasons.length > 0) {
-    return {
-      action: "deny",
-      reason: `[safe-chain-guard] Blocked evasive/unmodeled construct: ${analysis.evasionReasons[0]}`,
-      analysis,
-    };
-  }
-
-  if (analysis.invocations.length === 0) {
-    return {
-      action: "allow",
-      analysis,
-    };
-  }
-
-  const explicitBypass = analysis.invocations.find((inv) => inv.isExplicitBypass);
-  if (explicitBypass) {
-    return {
-      action: "deny",
-      reason:
-        `[safe-chain-guard] Blocked explicit Safe Chain bypass: ${explicitBypass.bypassReason} ` +
-        `Invoke '${explicitBypass.tool}' by bare command name so Aikido Safe Chain can inspect the package.`,
-      analysis,
-    };
-  }
-
-  if (!info.hasBinary || !info.hasShims) {
-    const missingParts: string[] = [];
-    if (!info.hasBinary) missingParts.push(`binary (${info.binDir})`);
-    if (!info.hasShims) missingParts.push(`shims (${info.shimsDir})`);
-    return {
-      action: "deny",
-      reason:
-        `[safe-chain-guard] Blocked package install ('${analysis.invocations[0]!.tool} ${analysis.invocations[0]!.subcommand}'): ` +
-        `Aikido Safe Chain ${missingParts.join(" and ")} not found. ` +
-        `Install Safe Chain and run 'safe-chain setup-ci' (then verify with 'safe-chain-guard doctor').`,
-      analysis,
-    };
-  }
-
-  // B3 Part 1: Verify EVERY invoked binary actually has a matching Safe Chain shim!
-  const unshimmed = analysis.invocations.find(
-    (inv) => !info.availableShims.includes(inv.actualBinary.toLowerCase()),
-  );
-  if (unshimmed) {
-    return {
-      action: "deny",
-      reason:
-        `[safe-chain-guard] Blocked unshimmed binary '${unshimmed.actualBinary}' ('${unshimmed.segment}'): ` +
-        `Aikido Safe Chain has no shim for '${unshimmed.actualBinary}' in ${info.shimsDir}. ` +
-        `Use a shimmed binary (${info.availableShims.join(", ")}) or invoke 'safe-chain ${unshimmed.tool} ...' directly.`,
-      analysis,
-    };
-  }
-
-  // B2: On Windows + Bash (Claude Code Git Bash), ensure extensionless POSIX shims exist!
-  let effectiveInfo = info;
-  if (platform === "win32" && shell === "bash" && !info.hasPosixShims) {
-    if (!options.safeChainInfo) {
-      const ok = ensurePosixShims(info);
-      if (ok) {
-        effectiveInfo = { ...info, hasPosixShims: true, posixShims: info.availableShims };
-      }
-    }
-    if (!effectiveInfo.hasPosixShims) {
-      return {
-        action: "deny",
-        reason:
-          `[safe-chain-guard] Blocked on Windows Git Bash: extensionless POSIX shims not found in '${info.posixShimsDir}' ` +
-          `(Git Bash ignores Windows .cmd shims). Run 'safe-chain-guard install --claude' to generate POSIX shims.`,
-        analysis,
-      };
-    }
-  }
-
-  if (platform === "win32" && shell === "bash") {
-    const stale = analysis.invocations.find((inv) => !shimNames(effectiveInfo, true).includes(inv.actualBinary.toLowerCase()));
-    if (stale) {
-      return {
-        action: "deny",
-        reason:
-          `[safe-chain-guard] Blocked on Windows Git Bash: no POSIX shim for '${stale.actualBinary}' in '${info.posixShimsDir}'. ` +
-          `Run 'safe-chain-guard install --claude' to regenerate the shims.`,
-        analysis,
-      };
-    }
-  }
-
-  const actualBinaries = [...new Set(analysis.invocations.map((inv) => inv.actualBinary))];
-
-  const pathProtected =
-    typeof options.pathAlreadyProtected === "boolean"
-      ? options.pathAlreadyProtected
-      : mode === "strict"
-        ? isCurrentPathProtected(effectiveInfo, actualBinaries, options.envPath ?? process.env.PATH ?? "", platform, shell)
-        : false;
-
-  if ((alreadyHasExactPrefix || pathProtected) && !activatesVirtualenv(analysis)) {
-    // Any other command in the line could move the shims (`hash -p`, `printf -v PATH`, a sourced file)
-    if (!analysis.isPurePackageCommand && !analysis.isPureWithSafeOutputPipe) {
-      return { action: "deny", reason: COMPOUND_REASON, analysis };
-    }
-    return {
-      action: "allow",
-      analysis,
-    };
-  }
-
-  const toolsSummary = [
-    ...new Set(analysis.invocations.map((inv) => `${inv.tool} ${inv.subcommand}`)),
-  ].join(", ");
-
-  if (mode === "strict") {
-    return {
-      action: "deny",
-      reason:
-        `[safe-chain-guard] Strict mode blocked unprotected package command (${toolsSummary}). ` +
-        `Prepend '${platform === "win32" && shell === "bash" ? effectiveInfo.posixShimsDir : effectiveInfo.shimsDir}' and '${effectiveInfo.binDir}' to PATH or run 'safe-chain-guard doctor'.`,
-      analysis,
-    };
-  }
-
-  const rewrittenCommand = prependSafeChainPath(
-    effectiveCommand,
-    effectiveInfo,
-    shell,
-    actualBinaries,
-    platform,
-  );
-  return {
-    action: "rewrite",
-    reason: `[safe-chain-guard] Prepended Aikido Safe Chain shims & bin to PATH for: ${toolsSummary}.${analysis.warnings.map((w) => ` Note: ${w}`).join("")}`,
-    rewrittenCommand,
-    analysis,
-  };
 }

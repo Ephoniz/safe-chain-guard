@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { evaluateCommand } from "../src/policy.ts";
-import type { SafeChainInstallInfo } from "../src/types.ts";
+import type { PolicyOptions } from "../src/types.ts";
+import { LINUX, WINDOWS } from "./support/computers.ts";
+import { decide } from "./support/decisions.ts";
 
-/** Commands agents run all day. None installs a package, so the guard must stay silent. */
+/**
+ * Commands that agents run all day. None installs a package, so the guard must stay silent: every other
+ * answer here stops somebody's work.
+ */
+
 const BASH = [
   "npm test",
   "npm run build",
@@ -56,12 +62,20 @@ const BASH = [
   "python3 -m pytest",
   "python3 -m venv .venv",
   "source .venv/bin/activate && pytest",
+  'CMD="npm test"; $CMD',
+  "cmd='npm run build'; eval \"$cmd\"",
+  "PM=pnpm; $PM run build",
+  "for tool in node npm pnpm; do $tool --version; done",
+  "source <(npm completion)",
+  "source <(kubectl completion bash); npm test",
+  'DC="docker compose"; $DC exec web npm test',
+  "PIP=pip; $PIP list",
   "python3 -c \"print('pip')\"",
   "python3 -c 'import sys; print(sys.version)'",
   "python3 manage.py migrate",
   "python3 script.py --install",
   "python3 - <<'EOF'\nimport json\nprint(json.dumps({'pip': 1}))\nEOF",
-"git status",
+  "git status",
   "git commit -m 'run npm install first'",
   "git commit -m \"$(cat <<'EOF'\nfix: don't run `npm install` twice\n\nUse npm ci instead; it's faster.\nEOF\n)\"",
   "git commit -F - <<'EOF'\ndocs: npm install evil\nEOF",
@@ -72,7 +86,7 @@ const BASH = [
   "cat <<'EOF' > README.md\n# Install\n\n    npm install foo\n\nDon't forget.\nEOF",
   "cat > install.sh <<EOF\n#!/bin/sh\nnpm install\nEOF",
   "echo 'npm install' >> docs.md",
-  "echo \"Run npm install\"",
+  'echo "Run npm install"',
   "grep -rn 'npm install' docs",
   "rg \"pip install\" --glob '*.md'",
   "sed -n '1,40p' src/a.ts",
@@ -115,10 +129,10 @@ const BASH = [
   "curl -s https://registry.npmjs.org/react | jq .version",
   "curl -sSL https://example.com/x -o /tmp/x",
   "node dist/cli.js",
-  "node -e \"console.log(1)\"",
+  'node -e "console.log(1)"',
   "node -e \"console.log(require('./package.json').version)\"",
   "node --test test/*.test.ts",
-  "node -p \"process.version\"",
+  'node -p "process.version"',
   "node -v",
   "which npm",
   "command -v npm",
@@ -156,9 +170,9 @@ const BASH = [
   "tar xzf npm.tgz",
   "$HOME/.local/bin/tool run",
   "$EDITOR file",
-  "\"$BIN\" --version",
+  '"$BIN" --version',
   "diff <(npm ls) <(cat old)",
-  "echo \"$(npm root -g)\"",
+  'echo "$(npm root -g)"',
   "ROOT=$(npm root -g); ls $ROOT",
   "V=$(node -p \"require('./package.json').version\") && echo $V",
   "npx --version",
@@ -211,9 +225,72 @@ const BASH = [
   "act -j test",
   "wsl npm test",
   "man npm-install",
-  "tldr npm"
+  "tldr npm",
+  "cd /repo && git add -A && git commit -m \"$(cat <<'EOF'\nFix npm install step\n\n- Don't call pip install twice (see .npmrc)\nEOF\n)\"",
+  'git commit -m "fix: npm install" -m "It\'s now $(date +%F)"',
+  "git log -S'npm install' --oneline",
+  "git ls-files '*.md' | xargs sed -i 's/npm install/npm ci/'",
+  "git clone https://github.com/a/dotfiles ~/dotfiles",
+  "git config --global user.name 'Pam'",
+  "git restore --staged . && git status --short",
+  "gh pr comment 1 --body-file - <<'EOF'\nRun npm install; it's needed.\nEOF",
+  "gh run view --log-failed | tail -100",
+  "cat > Dockerfile <<'EOF'\nFROM node:22\nCOPY package*.json .npmrc ./\nRUN npm ci --omit=dev\nEOF",
+  "cat > setup.sh <<'EOF'\nif ! command -v npm; then echo \"npm isn't there\"; fi\nnpm install\nEOF\nchmod +x setup.sh",
+  "cat > ~/.claude/agents/dev.md <<'EOF'\nRun npm install, then npm test\nEOF",
+  "tee docs/setup.md <<'EOF'\nnpm install express\nEOF",
+  "cat <<EOF\nnode $(node -v), npm $(npm -v)\nEOF",
+  "sed -n '1,80p' src/index.ts",
+  "find . -name '*.md' -exec sed -i 's/yarn add/npm install/' {} \\;",
+  "find src -name '*.ts' -print0 | xargs -0 sed -i 's/foo/bar/g'",
+  "find . -type d -name __pycache__ -exec rm -rf {} +",
+  'for d in packages/*/; do (cd "$d" && npm test); done',
+  'for p in react vue; do npm view "$p" version; done',
+  'while read -r p; do npm view "$p" version; done < packages.txt',
+  "lsof -ti:3000 | xargs kill -9",
+  "pkill -f 'npm run dev'",
+  "npm run dev > /tmp/dev.log 2>&1 &\nsleep 5\ncurl -s http://localhost:3000 | head -20",
+  "npm test 2>&1 | tee /tmp/test.log | tail -20; exit ${PIPESTATUS[0]}",
+  "npm --prefix web run build",
+  "npm config set fund false",
+  "npm pkg set version=1.2.3",
+  "pnpm --filter @app/web run typecheck | head",
+  "docker run --rm -v \"$PWD\":/app -w /app node:22 sh -c 'npm ci && npm test'",
+  'tmp=$(mktemp -d); trap \'rm -rf "$tmp"\' EXIT; cp -r . "$tmp"',
+  'cd "$(git rev-parse --show-toplevel)" && rm -rf .cache && npm test',
+  "tar xzf ~/Downloads/x.tgz -C ~/tools",
+  "jq '.version = \"1.2.3\"' package.json > tmp.json && mv tmp.json package.json",
+  "if [ -f package-lock.json ]; then echo npm; elif [ -f yarn.lock ]; then echo yarn; fi",
+  "python3 - <<'PY'\nimport json, pathlib\np = pathlib.Path('package.json')\nd = json.loads(p.read_text())\nd['scripts']['build'] = 'npm run clean && tsc'\np.write_text(json.dumps(d, indent=2))\nPY",
+  "python3 - <<'PY'\ns = open('README.md').read().replace('npm install', 'npm ci')\nopen('README.md', 'w').write(s)\nPY",
+  "python3 -c \"import subprocess; subprocess.run(['npm', 'run', 'build'], check=True)\"",
+  "python3 -c \"import json; print(json.load(open('package.json'))['name'])\"",
+  "node -e \"const fs = require('fs'); const p = require('./package.json'); p.scripts.dev = 'vite'; fs.writeFileSync('package.json', JSON.stringify(p))\"",
+  "node <<'EOF'\nconst fs = require('fs');\nfs.writeFileSync('a.md', fs.readFileSync('a.md', 'utf8').replace(/npm install/g, 'npm ci'));\nEOF",
+  "perl -pi -e 's/npm install/npm ci/' README.md",
+  // Looking at every file, protected ones too, changes nothing
+  "find / -type f -size +20M -exec ls -lh {} \\; 2> /dev/null | awk '{ print $NF \": \" $5 }'",
+  "find ~ -type f -exec grep -H 'text' {} \\;",
+  "find $HOME -name '*.ogg' -type f -exec du -h '{}' \\;",
+  "find / -name '*.conf' -execdir cat {} +",
+  "find ~ -type f -exec sed -n 1p {} \\; -iname '*.md'",
+  "find ~ -type f -exec sha256sum {} + -exec stat {} \\;",
+  "find / -name *.mp3 -fprint list.txt",
+  "find ~ -name '*.md' -fprintf list.txt '%p'",
 ];
+
 const POWERSHELL = [
+  '$cmd = "npm run build"; Invoke-Expression $cmd',
+  "$cmd = 'npm test'; & cmd /c $cmd",
+  '"npm test", "npm run build" | ForEach-Object { Invoke-Expression $_ }',
+  "$cmds = @('npm run lint', 'npm test'); foreach ($cmd in $cmds) { Invoke-Expression $cmd }",
+  "$cmds = @(\n  'npm run lint',\n  'npm test'\n)\nforeach ($cmd in $cmds) { Invoke-Expression $cmd }",
+  "$cmds = @('npm run lint', 'npm test'); $cmds | ForEach-Object { Invoke-Expression $_ }",
+  "$tools = 'node', 'npm', 'pnpm'; foreach ($tool in $tools) { & $tool --version }",
+  '$pm = "pnpm"; & $pm run build',
+  '$npm = "C:\\Program Files\\nodejs\\npm.cmd"; & $npm run build',
+  "Get-Content (Join-Path $HOME .npmrc)",
+  "Get-ChildItem *.log | ForEach-Object { Remove-Item $_.FullName }",
   "npm test",
   "npm run build",
   "Get-ChildItem -Recurse -Filter *.ts",
@@ -228,7 +305,7 @@ const POWERSHELL = [
   "Set-Content notes.md 'run npm install'",
   "'npm install' | Out-File notes.md",
   "& .\\scripts\\build.ps1",
-  "& \"C:\\Program Files\\Git\\bin\\git.exe\" status",
+  '& "C:\\Program Files\\Git\\bin\\git.exe" status',
   ".\\venv\\Scripts\\python.exe app.py",
   ".\\.venv\\Scripts\\Activate.ps1; pytest",
   "Get-Command npm",
@@ -240,7 +317,7 @@ const POWERSHELL = [
   "Stop-Process -Name node",
   "Get-Process node | Stop-Process",
   "cmd /c dir",
-  "cmd /c \"npm test\"",
+  'cmd /c "npm test"',
   "powershell -File build.ps1",
   "$x = npm view react version; $x",
   "$v = (Get-Content package.json | ConvertFrom-Json).version",
@@ -252,7 +329,7 @@ const POWERSHELL = [
   "Test-Path $env:USERPROFILE\\.safe-chain",
   "foreach ($f in Get-ChildItem *.ts) { Write-Host $f.Name }",
   "try { npm test } catch { Write-Host 'x' }",
-  "Write-Host \"Run npm install\"",
+  'Write-Host "Run npm install"',
   "dotnet build",
   "winget install jq",
   "choco install nodejs",
@@ -268,29 +345,51 @@ const POWERSHELL = [
   "taskkill /PID 123 /F",
   "Remove-Item C:\\temp\\x -Recurse",
   "echo $env:USERPROFILE",
+  "del /?",
+  "robocopy /?",
+  "robocopy src dst /Z /R:5 /W:15",
+  "Get-ChildItem -Recurse -Include *.md | Select-String -Pattern 'npm install'",
+  "$pkg = Get-Content package.json -Raw | ConvertFrom-Json; $pkg.version",
+  "Get-Content $HOME\\.claude\\settings.json -Raw | ConvertFrom-Json | ConvertTo-Json -Depth 10",
+  'git add -A; git commit -m "Fix npm install"',
+  "npm run build; if ($LASTEXITCODE -eq 0) { npm test }",
+  "Set-Location packages\\web; npm test; Set-Location ..",
+  "if (-not (Test-Path node_modules)) { Write-Host 'run npm install' }",
+  "Remove-Item -Recurse -Force node_modules, package-lock.json -ErrorAction SilentlyContinue",
+  "Get-ChildItem dist | Remove-Item -Recurse -Force",
+  "foreach ($f in @('a.log', 'b.log')) { Remove-Item $f }",
+  "foreach ($p in 'react', 'vue') { npm view $p version }",
+  "$files = Get-ChildItem *.md; foreach ($f in $files) { Get-Content $f.FullName -Tail 5 }",
+  'New-Item -ItemType Directory -Force "$HOME\\.claude\\commands" | Out-Null',
+  "$job = Start-Job { npm run dev }; Start-Sleep 5; Receive-Job $job",
+  "Get-NetTCPConnection -LocalPort 3000 | ForEach-Object { Stop-Process -Id $_.OwningProcess }",
+  '& "C:\\Program Files\\nodejs\\npm.cmd" run build',
+  'cmd /c "npm test > out.txt 2>&1"; Get-Content out.txt -Tail 20',
+  "Expand-Archive a.zip -DestinationPath C:\\tools\\a",
 ];
 
-const tools = ["npm", "npx", "pnpm", "yarn", "bun", "pip", "pip3", "python", "python3", "uv", "uvx", "poetry", "pdm", "pipx"];
-const safeChain = (root: string, sep: string): SafeChainInstallInfo => ({
-  hasBinary: true, hasShims: true, hasPosixShims: true, availableShims: tools,
-  binDir: `${root}${sep}bin`, shimsDir: `${root}${sep}shims`, posixShimsDir: `${root}${sep}posix-shims`,
+// Where the package managers put this guard and Node.js: many commands come near these folders
+const ON_LINUX: PolicyOptions = {
+  ...LINUX,
+  guardRootDir: "/usr/lib/node_modules/safe-chain-guard",
+  nodeExecPath: "/usr/bin/node",
+};
+const ON_WINDOWS: PolicyOptions = {
+  ...WINDOWS,
+  guardRootDir: "D:\\npm\\safe-chain-guard",
+  nodeExecPath: "C:\\Program Files\\nodejs\\node.exe",
+};
+
+/** The commands that the guard does not let through as they are, with its reason. */
+const objections = (commands: string[], computer: PolicyOptions): string[] =>
+  commands
+    .filter((command) => decide(command, computer) !== "allow")
+    .map((command) => `${command} => ${evaluateCommand(command, computer).reason}`);
+
+test("everyday commands in bash pass without a word", () => {
+  assert.deepEqual(objections(BASH, ON_LINUX), []);
 });
 
-test("everyday commands pass without a word", () => {
-  const objections: string[] = [];
-  for (const command of BASH) {
-    const r = evaluateCommand(command, {
-      platform: "linux", shell: "bash", safeChainInfo: safeChain("/home/pam/.safe-chain", "/"), homeDir: "/home/pam", cwd: "/work/app",
-      guardRootDir: "/usr/lib/node_modules/safe-chain-guard", nodeExecPath: "/usr/bin/node",
-    });
-    if (r.action !== "allow") objections.push(`bash: ${command} => ${r.reason}`);
-  }
-  for (const command of POWERSHELL) {
-    const r = evaluateCommand(command, {
-      platform: "win32", shell: "powershell", safeChainInfo: safeChain("C:\\Users\\Pam\\.safe-chain", "\\"), homeDir: "C:\\Users\\Pam",
-      cwd: "D:\\work\\app", guardRootDir: "D:\\npm\\safe-chain-guard", nodeExecPath: "C:\\Program Files\\nodejs\\node.exe",
-    });
-    if (r.action !== "allow") objections.push(`powershell: ${command} => ${r.reason}`);
-  }
-  assert.deepEqual(objections, []);
+test("everyday commands in PowerShell pass without a word", () => {
+  assert.deepEqual(objections(POWERSHELL, ON_WINDOWS), []);
 });
