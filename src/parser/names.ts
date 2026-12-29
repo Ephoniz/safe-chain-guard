@@ -6,9 +6,9 @@ import { ALL_PACKAGE_MANAGERS } from "../tools.ts";
 export const MANAGER_NAMES = [...ALL_PACKAGE_MANAGERS, "corepack", String.raw`pip[\d.]+`].join("|");
 const MANAGER_MENTION = new RegExp(String.raw`(?:^|[^\w-])(?:${MANAGER_NAMES})(?:-cli\.js)?(?![\w-])`, "i");
 
-/** Also finds a name with quotes inside, such as `n''pm`. */
+/** Also finds a name with quotes inside, such as `n''pm`, or split over two lines with a backslash. */
 export function mentionsPackageManager(text: string): boolean {
-  return MANAGER_MENTION.test(text) || MANAGER_MENTION.test(text.replace(/["'\\`^]/g, ""));
+  return MANAGER_MENTION.test(text) || MANAGER_MENTION.test(text.replace(/[\\`^]\r?\n|["'\\`^]/g, ""));
 }
 
 /** `npm` for `C:\x\NPM.cmd`: in lower case, without folder and extension. A version stays: `pip3.12`. */

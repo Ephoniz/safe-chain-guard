@@ -25,6 +25,7 @@ const BASH_TRAPS: Record<string, Lines> = {
     "a case pattern between quotes": `echo "$(case x in x) ${NPM} ;; esac)"`,
     "a case over two lines": `echo $(case x\nin x) ${NPM} ;; esac)`,
     "$(( that is a subshell": `echo $((echo a) ; ${NPM})`,
+    "$(( with a comment that hides its end": `echo $((${NPM} #))>((\n))`,
     "escaped quotes in backticks": `echo "\`echo \\"'\\" ; ${NPM} #'\`"`,
   },
   "the end of ${ }": {
@@ -38,6 +39,27 @@ const BASH_TRAPS: Record<string, Lines> = {
     "a default value that eval runs": `eval "echo \${x:-&&${NPM}}"`,
     "a default value that sh runs": `sh -c "echo \${x:-&&${NPM}}"`,
     "a process substitution inside": `echo \${x:-<(${NPM})}; sleep 0.1`,
+  },
+  "a redirection": {
+    "in the middle of the command, for both streams": `npm &>log install evil`,
+    "the same, added to the file": `npm &>>log install evil`,
+    "a stream that is closed right before the name": `<&-${NPM}`,
+  },
+  "the open index of an array": {
+    "with a semicolon": `a[1; #]= ${NPM}`,
+    "with a function": `a[f() { ; }; f # ,]= ${NPM}`,
+    "with a pipe in backticks (dash)": `echo "\`a[|${NPM} ]=f() \nE\n\`"`,
+  },
+  // bash removes a backslash and the newline after it before it reads the $
+  "a $ on two lines": {
+    "a command in braces (bash 5.3)": `echo \${\\\n ${NPM};}`,
+    "a brace on the next line (bash 5.3)": `echo $\\\n{ ${NPM};}`,
+    "between double quotes (bash 5.3)": `echo "\${\\\n ${NPM};}"`,
+    "in a heredoc (bash 5.3)": `cat <<E\n\${\\\n ${NPM};}\nE\n`,
+    "the name of the program, too (bash 5.3)": `echo \${ ${NPM.replace("npm", "np\\\nm")};}`,
+    "a substitution between double quotes": `echo "$\\\n(${NPM})"`,
+    "a substitution in a heredoc": `cat <<E\n$\\\n(${NPM})\nE\n`,
+    "a quoted name": `$\\\n'\\x6epm' install evil`,
   },
   "the end of a heredoc": {
     "a very long mark": `cat <<${LONG}XX\n${LONG}XX\n${NPM}\n${LONG.slice(2)}\n`,
@@ -57,6 +79,8 @@ const BASH_TRAPS: Record<string, Lines> = {
     "a quote in a ${ } of the body": `cat <<E\n\${x:-'}$(${NPM})'}\nE`,
   },
   "arithmetic, arrays and heredocs": {
+    "a function inside a=( )": `a=(f() { '<<-E; }; f)\n${NPM} #'`,
+    "a ${ that hides the end of (( ))": `((echo \\\n\r\${x#))\n${NPM} #}`,
     "in (( ))": `((a=1<<E))\n${NPM}\nE\n`,
     "a # in (( ))": `(( # &))|${NPM}\n`,
     "in (( )) with a number": `((a=1<<2))\n${NPM}\n2))\n2\n`,

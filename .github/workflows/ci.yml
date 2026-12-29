@@ -46,9 +46,11 @@ jobs:
         if: matrix.node != '20'
         run: npm test
 
+      # Always the same lines, so that a pull request only fails for its own changes.
+      # Without a seed, "npm run fuzz" tries new ones: do that before a release.
       - name: Fuzz against real bash, dash and PowerShell
         if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
-        run: npm run fuzz
+        run: npm run fuzz -- 167898
 
       - name: Test the tests (150 planted bugs, at least 80% caught)
         if: matrix.os == 'ubuntu-latest' && matrix.node == '24'

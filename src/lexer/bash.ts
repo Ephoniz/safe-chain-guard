@@ -11,7 +11,6 @@ import {
 } from "./bash-words.ts";
 import { newSegment, type Reader, type Shell } from "./reader.ts";
 import { findSubstitutions } from "./substitution.ts";
-import type { Word } from "./types.ts";
 
 /**
  * bash, and with it sh, dash and zsh. The rules say where one of those reads a line in another way
@@ -37,8 +36,12 @@ export const bash: Shell = {
     brace,
     wildcard,
   ],
-  finishWord(word) {
+  finishWord(word, reader) {
     if (hasBraceExpansion(word.raw)) word.glob = true;
+    if (OPEN_INDEX.test(word.raw)) reader.problems.push("the open index of an array");
+    if (reader.segment.precedingOperator === "&>" && !reader.redirectNeedsTarget) {
+      reader.problems.push("words after &>file, which belong to the command only in bash");
+    }
   },
 };
 
@@ -53,9 +56,7 @@ function space(reader: Reader): boolean {
 function newline(reader: Reader): boolean {
   const isWindowsNewline = reader.lookingAt("\r\n");
   if (reader.char !== "\n" && !isWindowsNewline) return false;
-  const { words } = reader.segment;
   reader.takeOperator("\n", isWindowsNewline ? 2 : 1);
-  noteOpenIndex(words, reader);
   const bodies = takeHeredocBodies(reader);
   for (const body of reader.isInside ? [] : bodies) {
     for (const command of findSubstitutions(body, reader, INSIDE_DOUBLE_QUOTES)) {
@@ -66,12 +67,8 @@ function newline(reader: Reader): boolean {
   return true;
 }
 
+/** In `a[1; # ]= npm install x`, bash reads all of `1; # ` as the index of the array. */
 const OPEN_INDEX = /^\w+\[[^\]]*$/;
-
-/** In `a[1 # ]= npm install x`, the spaces, comments and newlines belong to the index of the array. */
-function noteOpenIndex(words: Word[], reader: Reader): void {
-  if (words.some(({ raw }) => OPEN_INDEX.test(raw))) reader.problems.push("the open index of an array");
-}
 
 /** `# ...`, but not `a#b`. */
 function comment(reader: Reader): boolean {
@@ -83,7 +80,6 @@ function comment(reader: Reader): boolean {
     reader.problems.push("a ) in a comment inside $( )");
   }
   if (reader.openExpression?.kind === "arithmetic") reader.problems.push("a # inside (( ))");
-  noteOpenIndex(reader.segment.words, reader);
   reader.skipTo(end);
   return true;
 }
@@ -110,8 +106,13 @@ function redirection(reader: Reader): boolean {
   }
   const op = reader.match(REDIRECTION)?.[0] ?? reader.char;
   const writes = op !== "<" && op !== "<&" && op !== "<<<";
-  reader.startRedirect({ op, writes, copiesStream: op.endsWith("&") });
+  const copiesStream = op.endsWith("&");
+  reader.startRedirect({ op, writes, copiesStream });
   reader.skip(op.length);
+  if (copiesStream && reader.lookingAt("-")) {
+    reader.take(1);
+    reader.endWord(); // `<&-npm install x` closes the stream and runs npm
+  }
   return true;
 }
 
@@ -146,6 +147,7 @@ const EMPTY_PARENS = /\(\s*\)/y;
 function functionDefinition(reader: Reader): boolean {
   const parens = reader.char === "(" && reader.match(EMPTY_PARENS);
   if (!parens) return false;
+  checkArray(reader);
   reader.endWord();
   const name = reader.segment.words.at(-1);
   if (name) reader.functions.push(name.text);

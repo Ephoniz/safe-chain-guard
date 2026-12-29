@@ -33,7 +33,7 @@ const READINGS: Reading[] = [
   ["'a", "[a]q ?unterminated quote"],
   ['"a', "[a]q ?unterminated quote"],
   ["a\\ b", "[a b]q"],
-  ["a\\", "[a]q"],
+  ["a\\", "[a]q ?a backslash at the end"], // it swallows what an agent adds on the next line
   ["a\\\nb", "[ab]"],
   ["a\\\r\nb", "[ab] ?a backslash before a Windows newline"],
   ['"a\\\nb"', "[ab]q"],

@@ -13,6 +13,7 @@ export function backslash(reader: Reader): boolean {
     reader.problems.push("a backslash before a Windows newline");
     reader.skip(3);
   } else {
+    if (reader.next === "") reader.problems.push("a backslash at the end");
     reader.word.quoted = true;
     reader.take(2, reader.next);
   }
@@ -79,9 +80,16 @@ function ansiCString(reader: Reader): void {
   reader.takeTo(end + 1, decodeAnsiC(body));
 }
 
+/** `$\⏎(npm install x)`: bash first removes a backslash and the newline after it, so this is `$(...)`. */
+const SPLIT_DOLLAR = /\$\{?\\\n/y;
+
 /** `$(...)`, `$((...))`, `${...}` or `$x`. */
 export function expansion(reader: Reader): boolean {
   if (reader.char !== "$") return false;
+  if (reader.match(SPLIT_DOLLAR)) {
+    reader.problems.push("a $ expression that is split over two lines");
+    reader.word.dynamic = true;
+  }
   if (reader.lookingAt("$((")) {
     arithmetic(reader);
   } else if (reader.next === "(") {
@@ -108,6 +116,9 @@ export function commandSubstitution(reader: Reader): void {
   }
 }
 
+/** In `$((16#ff))` a # is part of a number, but bash takes this one for a comment, also over a `))`. */
+const COMMENT_IN_EXPRESSION = /(?:^|[\s;&|()<>])#/;
+
 /** `$((1 << 3))`: an expression. It can hold `$(...)`, but `<<` and `#` mean something else. */
 function arithmetic(reader: Reader): void {
   const start = reader.position + 2;
@@ -123,6 +134,9 @@ function arithmetic(reader: Reader): void {
     // `$((a); b)` is a substitution that starts with a subshell, at least in bash. To decide, bash
     // counts every parenthesis, also between quotes
     inside.problems.push("$(( without )) is read in two ways");
+  }
+  if (COMMENT_IN_EXPRESSION.test(reader.source.slice(start, inside.position))) {
+    inside.problems.push("a comment inside $(( ))");
   }
   if (inside.position !== innerEnd) {
     inside.segment.substitutions.push(reader.source.slice(start, inside.position));
@@ -153,6 +167,13 @@ function parameterExpansion(reader: Reader): void {
   const inside = new Reader(reader.source, reader.shell, reader.position + 2);
   while (!inside.atEnd && inside.char !== "}") inside.readWith(INSIDE_BRACES);
   if (inside.atEnd) inside.problems.push("unterminated ${ }");
+  const { source } = reader;
+  if (
+    reader.openExpression?.kind === "arithmetic" &&
+    source.slice(reader.position, inside.position).includes(")")
+  ) {
+    inside.problems.push("a ) in a ${ } can end the (( )) around it");
+  }
   if (/^\w+:?[-=+?][\s\S]*[;&|\n]/.test(reader.source.slice(reader.position + 2, inside.position))) {
     inside.problems.push("an operator in a default value, which eval would run");
   }
